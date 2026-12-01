@@ -39,6 +39,11 @@ type DockerLoader struct {
 	serversVersions *utils.StringInt64CMap
 	serversUpdating *utils.StringBoolCMap
 	caddyLogging    *caddy.Logging
+	// updateMutex serializes update(). It runs from time.AfterFunc, and an
+	// event can reset the timer while a previous update is still running.
+	updateMutex sync.Mutex
+	// pushConfig sends a config to a server; nil uses the real push.
+	pushConfig func(server string, postBody []byte) error
 }
 
 // CreateDockerLoader creates a docker loader
@@ -232,6 +237,14 @@ func (dockerLoader *DockerLoader) listenEvents() {
 }
 
 func (dockerLoader *DockerLoader) update() bool {
+	// Overlapping updates race on lastCaddyfile, lastJSONConfig and lastVersion:
+	// one that read Docker state earlier can finish later and push that older
+	// config over a newer one. If the stale JSON is pushed after the newer
+	// Caddyfile was recorded, nothing looks changed afterwards and the stale
+	// config stays loaded until the next real change.
+	dockerLoader.updateMutex.Lock()
+	defer dockerLoader.updateMutex.Unlock()
+
 	dockerLoader.timer.Reset(dockerLoader.options.PollingInterval)
 	for i := 0; i < len(dockerLoader.skipEvents); i++ {
 		dockerLoader.skipEvents[i] = false
@@ -325,12 +338,7 @@ func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string
 		return
 	}
 
-	// The local target loads in-process; remote targets POST to the admin API.
-	if server == localServer {
-		err = pushLocal(postBody)
-	} else {
-		err = pushRemoteAdmin(server, postBody)
-	}
+	err = dockerLoader.push(server, postBody)
 	if err != nil {
 		log.Error("Failed to send configuration to", zap.String("server", server), zap.Error(err))
 		return
@@ -339,6 +347,18 @@ func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string
 	dockerLoader.serversVersions.Set(server, version)
 
 	log.Info("Successfully configured", zap.String("server", server))
+}
+
+// push sends a prepared config to server. The local target loads in-process;
+// remote targets POST to the admin API.
+func (dockerLoader *DockerLoader) push(server string, postBody []byte) error {
+	if dockerLoader.pushConfig != nil {
+		return dockerLoader.pushConfig(server, postBody)
+	}
+	if server == localServer {
+		return pushLocal(postBody)
+	}
+	return pushRemoteAdmin(server, postBody)
 }
 
 // prepareServerConfig builds the config to push to server from the loader's last

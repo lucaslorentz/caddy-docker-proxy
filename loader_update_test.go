@@ -1,0 +1,134 @@
+package caddydockerproxy
+
+import (
+	"context"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lucaslorentz/caddy-docker-proxy/v2/config"
+	"github.com/lucaslorentz/caddy-docker-proxy/v2/docker"
+	"github.com/lucaslorentz/caddy-docker-proxy/v2/generator"
+	"github.com/lucaslorentz/caddy-docker-proxy/v2/utils"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// steppedClient returns the containers from onList for each ContainerList call,
+// so a test can hold one call while another runs.
+type steppedClient struct {
+	*docker.ClientMock
+	mu     sync.Mutex
+	calls  int
+	onList func(call int) []container.Summary
+}
+
+func (c *steppedClient) ContainerList(ctx context.Context, options client.ContainerListOptions) ([]container.Summary, error) {
+	c.mu.Lock()
+	c.calls++
+	call := c.calls
+	c.mu.Unlock()
+	return c.onList(call), nil
+}
+
+// A container replacement fires several Docker events, and each one resets the
+// update timer. If an update that listed containers while the old one was
+// stopped and the new one not yet started finishes after a later update, its
+// older config must not be the last one pushed.
+func TestUpdate_OverlappingUpdatesPushLatestState(t *testing.T) {
+	previousAutosave := CaddyfileAutosavePath
+	CaddyfileAutosavePath = filepath.Join(t.TempDir(), "Caddyfile.autosave")
+	t.Cleanup(func() { CaddyfileAutosavePath = previousAutosave })
+
+	app := container.Summary{
+		ID: "app",
+		NetworkSettings: &container.NetworkSettingsSummary{
+			Networks: map[string]*network.EndpointSettings{
+				"web": {IPAddress: netip.MustParseAddr("10.0.0.2"), NetworkID: "web-id"},
+			},
+		},
+		Labels: map[string]string{
+			"caddy":               "app.example.com",
+			"caddy.reverse_proxy": "{{upstreams 80}}",
+		},
+	}
+
+	firstListEntered := make(chan struct{})
+	releaseFirstList := make(chan struct{})
+	dockerClient := &steppedClient{
+		ClientMock: &docker.ClientMock{
+			NetworksData: []network.Summary{{Network: network.Network{ID: "web-id", Name: "web"}}},
+		},
+		onList: func(call int) []container.Summary {
+			if call == 1 {
+				// The old container is gone and the new one is not running yet.
+				close(firstListEntered)
+				<-releaseFirstList
+				return nil
+			}
+			return []container.Summary{app}
+		},
+	}
+
+	options := &config.Options{
+		Mode:            config.Server,
+		LabelPrefix:     "caddy",
+		IngressNetworks: []string{"web"},
+		PollingInterval: time.Hour,
+	}
+
+	var pushMu sync.Mutex
+	var pushes []string
+	loader := &DockerLoader{
+		options:         options,
+		dockerClients:   []docker.Client{dockerClient},
+		generator:       generator.CreateGenerator([]docker.Client{dockerClient}, docker.CreateUtils(), options),
+		timer:           time.NewTimer(time.Hour),
+		skipEvents:      []bool{false},
+		serversVersions: utils.NewStringInt64CMap(),
+		serversUpdating: utils.NewStringBoolCMap(),
+		pushConfig: func(server string, postBody []byte) error {
+			pushMu.Lock()
+			defer pushMu.Unlock()
+			pushes = append(pushes, string(postBody))
+			return nil
+		},
+	}
+	t.Cleanup(func() { loader.timer.Stop() })
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		loader.update()
+	}()
+	<-firstListEntered
+
+	// A later event fires while the first update is still listing containers.
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		loader.update()
+	}()
+	// Without serialization the second update completes here. With it, the
+	// second update waits for the first, so give up waiting after a moment.
+	select {
+	case <-secondDone:
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(releaseFirstList)
+	<-firstDone
+	<-secondDone
+
+	pushMu.Lock()
+	defer pushMu.Unlock()
+	require.NotEmpty(t, pushes)
+	assert.True(t, strings.Contains(pushes[len(pushes)-1], "app.example.com"),
+		"last pushed config must include the running container's site; pushes: %d", len(pushes))
+}
