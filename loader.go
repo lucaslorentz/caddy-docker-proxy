@@ -39,7 +39,8 @@ type DockerLoader struct {
 	serversVersions *utils.StringInt64CMap
 	serversUpdating *utils.StringBoolCMap
 	caddyLogging    *caddy.Logging
-	// updateMutex serializes update(). It runs from time.AfterFunc, and an
+	// updateMutex serializes config generation and guards lastCaddyfile,
+	// lastJSONConfig and lastVersion. update() runs from time.AfterFunc, and an
 	// event can reset the timer while a previous update is still running.
 	updateMutex sync.Mutex
 	// pushConfig sends a config to a server; nil uses the real push.
@@ -237,11 +238,37 @@ func (dockerLoader *DockerLoader) listenEvents() {
 }
 
 func (dockerLoader *DockerLoader) update() bool {
-	// Overlapping updates race on lastCaddyfile, lastJSONConfig and lastVersion:
-	// one that read Docker state earlier can finish later and push that older
-	// config over a newer one. If the stale JSON is pushed after the newer
-	// Caddyfile was recorded, nothing looks changed afterwards and the stale
-	// config stays loaded until the next real change.
+	controlledServers, ok := dockerLoader.generateConfig()
+	if !ok {
+		return false
+	}
+
+	// Pushes run outside the lock, so a slow server delays only itself; the
+	// next update skips it while it is still being updated.
+	var wg sync.WaitGroup
+	for _, server := range controlledServers {
+		wg.Add(1)
+		go dockerLoader.updateServer(&wg, server)
+	}
+	// When this instance also serves (standalone/server mode), push to the
+	// in-process Caddy as well. The generator lists only remote servers, so the
+	// local target is added here.
+	if dockerLoader.options.Mode&config.Server == config.Server {
+		wg.Add(1)
+		go dockerLoader.updateServer(&wg, localServer)
+	}
+	wg.Wait()
+
+	return true
+}
+
+// generateConfig regenerates the Caddyfile and, when it changed, the JSON config
+// and version. Overlapping runs would race on lastCaddyfile, lastJSONConfig and
+// lastVersion: one that read Docker state earlier could finish later and leave
+// its older JSON as the latest version. If that happens after the newer
+// Caddyfile was recorded, nothing looks changed afterwards and the stale config
+// stays loaded until the next real change. So generation is serialized.
+func (dockerLoader *DockerLoader) generateConfig() ([]string, bool) {
 	dockerLoader.updateMutex.Lock()
 	defer dockerLoader.updateMutex.Unlock()
 
@@ -280,7 +307,7 @@ func (dockerLoader *DockerLoader) update() bool {
 
 		if err != nil {
 			log.Error("Failed to convert caddyfile into json config", zap.Error(err))
-			return false
+			return nil, false
 		}
 
 		log.Debug("New Config JSON", zap.ByteString("json", configJSON))
@@ -289,21 +316,7 @@ func (dockerLoader *DockerLoader) update() bool {
 		dockerLoader.lastVersion++
 	}
 
-	var wg sync.WaitGroup
-	for _, server := range controlledServers {
-		wg.Add(1)
-		go dockerLoader.updateServer(&wg, server)
-	}
-	// When this instance also serves (standalone/server mode), push to the
-	// in-process Caddy as well. The generator lists only remote servers, so the
-	// local target is added here.
-	if dockerLoader.options.Mode&config.Server == config.Server {
-		wg.Add(1)
-		go dockerLoader.updateServer(&wg, localServer)
-	}
-	wg.Wait()
-
-	return true
+	return controlledServers, true
 }
 
 // localServer is the controlledServers entry that represents this in-process
@@ -322,17 +335,26 @@ func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string
 	dockerLoader.serversUpdating.Set(server, true)
 	defer dockerLoader.serversUpdating.Delete(server)
 
+	// Read the version and its config together, so a push never sends one
+	// version's config labelled as another.
+	dockerLoader.updateMutex.Lock()
 	version := dockerLoader.lastVersion
+	upToDate := dockerLoader.serversVersions.Get(server) >= version
+	var postBody []byte
+	var err error
+	if !upToDate {
+		postBody, err = dockerLoader.prepareServerConfig(server)
+	}
+	dockerLoader.updateMutex.Unlock()
 
 	// Skip servers that already have this version
-	if dockerLoader.serversVersions.Get(server) >= version {
+	if upToDate {
 		return
 	}
 
 	log := logger()
 	log.Info("Sending configuration to", zap.String("server", server))
 
-	postBody, err := dockerLoader.prepareServerConfig(server)
 	if err != nil {
 		log.Error("Failed to prepare configuration for", zap.String("server", server), zap.Error(err))
 		return

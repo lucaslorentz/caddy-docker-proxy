@@ -132,3 +132,101 @@ func TestUpdate_OverlappingUpdatesPushLatestState(t *testing.T) {
 	assert.True(t, strings.Contains(pushes[len(pushes)-1], "app.example.com"),
 		"last pushed config must include the running container's site; pushes: %d", len(pushes))
 }
+
+// A server that takes long to accept a config must not hold up later updates:
+// they skip it while its push is in flight, and it gets the latest version on
+// the next update after that.
+func TestUpdate_SlowPushDoesNotBlockLaterUpdates(t *testing.T) {
+	previousAutosave := CaddyfileAutosavePath
+	CaddyfileAutosavePath = filepath.Join(t.TempDir(), "Caddyfile.autosave")
+	t.Cleanup(func() { CaddyfileAutosavePath = previousAutosave })
+
+	site := func(host string) container.Summary {
+		return container.Summary{
+			ID: host,
+			NetworkSettings: &container.NetworkSettingsSummary{
+				Networks: map[string]*network.EndpointSettings{
+					"web": {IPAddress: netip.MustParseAddr("10.0.0.2"), NetworkID: "web-id"},
+				},
+			},
+			Labels: map[string]string{
+				"caddy":               host,
+				"caddy.reverse_proxy": "{{upstreams 80}}",
+			},
+		}
+	}
+	dockerClient := &steppedClient{
+		ClientMock: &docker.ClientMock{
+			NetworksData: []network.Summary{{Network: network.Network{ID: "web-id", Name: "web"}}},
+		},
+		onList: func(call int) []container.Summary {
+			if call == 1 {
+				return []container.Summary{site("one.example.com")}
+			}
+			return []container.Summary{site("two.example.com")}
+		},
+	}
+	options := &config.Options{
+		Mode:            config.Server,
+		LabelPrefix:     "caddy",
+		IngressNetworks: []string{"web"},
+		PollingInterval: time.Hour,
+	}
+
+	firstPushEntered := make(chan struct{})
+	releaseFirstPush := make(chan struct{})
+	var pushMu sync.Mutex
+	var pushes []string
+	loader := &DockerLoader{
+		options:         options,
+		dockerClients:   []docker.Client{dockerClient},
+		generator:       generator.CreateGenerator([]docker.Client{dockerClient}, docker.CreateUtils(), options),
+		timer:           time.NewTimer(time.Hour),
+		skipEvents:      []bool{false},
+		serversVersions: utils.NewStringInt64CMap(),
+		serversUpdating: utils.NewStringBoolCMap(),
+		pushConfig: func(server string, postBody []byte) error {
+			pushMu.Lock()
+			first := len(pushes) == 0
+			pushes = append(pushes, string(postBody))
+			pushMu.Unlock()
+			if first {
+				close(firstPushEntered)
+				<-releaseFirstPush
+			}
+			return nil
+		},
+	}
+	t.Cleanup(func() { loader.timer.Stop() })
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		loader.update()
+	}()
+	<-firstPushEntered
+
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		loader.update()
+	}()
+	select {
+	case <-secondDone:
+	case <-time.After(5 * time.Second):
+		close(releaseFirstPush)
+		t.Fatal("an update waited for another update's push")
+	}
+
+	close(releaseFirstPush)
+	<-firstDone
+
+	// The second update skipped the busy server; the next one catches it up.
+	loader.update()
+
+	pushMu.Lock()
+	defer pushMu.Unlock()
+	require.Len(t, pushes, 2)
+	assert.Contains(t, pushes[0], "one.example.com")
+	assert.Contains(t, pushes[1], "two.example.com")
+}
