@@ -63,7 +63,10 @@ func (g *CaddyfileGenerator) getServiceTasksIps(service *swarm.Service, logger *
 	hasRunningTasks := false
 	tasksIps := []string{}
 
-	for _, dockerClient := range g.dockerClients {
+	for i, dockerClient := range g.dockerClients {
+		if !g.Reachable(i) {
+			continue
+		}
 		tasks, err := dockerClient.TaskList(context.Background(), client.TaskListOptions{Filters: taskListFilter})
 		if err != nil {
 			logger.Debug("Failed to get Swarm tasks from docker client, skipping", zap.String("service", service.Spec.Name), zap.Error(err))

@@ -517,7 +517,7 @@ Run `caddy help docker-proxy` to see the raw flag output.
 | CLI flag | Env var | Description |
 |---|---|---|
 | `--mode` | `CADDY_DOCKER_MODE` | Which mode to run: `standalone` \| `controller` \| `server`.<br>**Default:** `standalone` |
-| `--docker-sockets` | `CADDY_DOCKER_SOCKETS` | Comma-separated Docker sockets.<br>**Default:** `DOCKER_HOST` or the default socket |
+| `--docker-sockets` | `CADDY_DOCKER_SOCKETS` | Comma-separated Docker sockets. A socket that does not answer (a remote host still booting, say) does not stop Caddy: its sites (containers, services and configs) are left out of the Caddyfile, which is logged once, and taken in again once it answers; each socket is checked before every update.<br>**Default:** `DOCKER_HOST` or the default socket |
 | `--docker-certs-path` | `CADDY_DOCKER_CERTS_PATH` | Comma-separated cert paths (one per socket; leave entry empty for sockets without certs) |
 | `--docker-apis-version` | `CADDY_DOCKER_APIS_VERSION` | Comma-separated API versions (one per socket) |
 | `--controller-network` | `CADDY_CONTROLLER_NETWORK` | Network allowed to configure the Caddy server, in CIDR (e.g. `10.200.200.0/24`) |

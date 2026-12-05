@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lucaslorentz/caddy-docker-proxy/v2/caddyfile"
@@ -35,6 +36,12 @@ type CaddyfileGenerator struct {
 	ingressNetworks      map[string]bool
 	swarmIsAvailable     []bool
 	swarmIsAvailableTime time.Time
+	swarmRecheck         bool
+	down                 []atomic.Bool // per Docker host: did not answer the last check
+	reachabilityChecked  []atomic.Bool // per Docker host: checked at least once
+	probing              []atomic.Bool // per Docker host found down: a background ping is under way
+	answered             []atomic.Bool // per Docker host found down: answered a background ping
+	onHostAnswers        func()
 }
 
 // CreateGenerator creates a new generator
@@ -42,17 +49,23 @@ func CreateGenerator(dockerClients []docker.Client, dockerUtils docker.Utils, op
 	var labelRegexString = fmt.Sprintf("^%s(_\\d+)?(\\.|$)", regexp.QuoteMeta(options.LabelPrefix))
 
 	return &CaddyfileGenerator{
-		options:          options,
-		labelRegex:       regexp.MustCompile(labelRegexString),
-		dockerClients:    dockerClients,
-		swarmIsAvailable: make([]bool, len(dockerClients)),
-		dockerUtils:      dockerUtils,
+		options:             options,
+		labelRegex:          regexp.MustCompile(labelRegexString),
+		dockerClients:       dockerClients,
+		swarmIsAvailable:    make([]bool, len(dockerClients)),
+		down:                make([]atomic.Bool, len(dockerClients)),
+		reachabilityChecked: make([]atomic.Bool, len(dockerClients)),
+		probing:             make([]atomic.Bool, len(dockerClients)),
+		answered:            make([]atomic.Bool, len(dockerClients)),
+		dockerUtils:         dockerUtils,
 	}
 }
 
 // GenerateCaddyfile generates a caddy file config from docker metadata
 func (g *CaddyfileGenerator) GenerateCaddyfile(logger *zap.Logger) ([]byte, []string) {
 	var caddyfileBuffer bytes.Buffer
+
+	g.checkReachability(logger)
 
 	ingressNetworks, err := g.getIngressNetworks(logger)
 	if err == nil {
@@ -61,7 +74,8 @@ func (g *CaddyfileGenerator) GenerateCaddyfile(logger *zap.Logger) ([]byte, []st
 		logger.Error("Failed to get ingress networks", zap.Error(err))
 	}
 
-	if time.Since(g.swarmIsAvailableTime) > swarmAvailabilityCacheInterval {
+	if g.swarmRecheck || time.Since(g.swarmIsAvailableTime) > swarmAvailabilityCacheInterval {
+		g.swarmRecheck = false
 		g.checkSwarmAvailability(logger, time.Time.IsZero(g.swarmIsAvailableTime))
 		g.swarmIsAvailableTime = time.Now()
 	}
@@ -87,6 +101,9 @@ func (g *CaddyfileGenerator) GenerateCaddyfile(logger *zap.Logger) ([]byte, []st
 	}
 
 	for i, dockerClient := range g.dockerClients {
+		if !g.Reachable(i) {
+			continue
+		}
 
 		// Add Caddyfile from swarm configs
 		if g.swarmIsAvailable[i] {
@@ -215,6 +232,10 @@ func (g *CaddyfileGenerator) GenerateCaddyfile(logger *zap.Logger) ([]byte, []st
 func (g *CaddyfileGenerator) checkSwarmAvailability(logger *zap.Logger, isFirstCheck bool) {
 
 	for i, dockerClient := range g.dockerClients {
+		if !g.Reachable(i) {
+			g.swarmIsAvailable[i] = false
+			continue
+		}
 		info, err := dockerClient.Info(context.Background())
 		if err == nil {
 			newSwarmIsAvailable := info.Swarm.LocalNodeState == swarm.LocalNodeStateActive
@@ -232,7 +253,10 @@ func (g *CaddyfileGenerator) checkSwarmAvailability(logger *zap.Logger, isFirstC
 func (g *CaddyfileGenerator) getIngressNetworks(logger *zap.Logger) (map[string]bool, error) {
 	ingressNetworks := map[string]bool{}
 
-	for _, dockerClient := range g.dockerClients {
+	for i, dockerClient := range g.dockerClients {
+		if !g.Reachable(i) {
+			continue
+		}
 		if len(g.options.IngressNetworks) > 0 {
 			networks, err := dockerClient.NetworkList(context.Background(), client.NetworkListOptions{})
 			if err != nil {

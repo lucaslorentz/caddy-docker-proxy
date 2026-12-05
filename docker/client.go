@@ -23,6 +23,8 @@ type Client interface {
 	ConfigList(ctx context.Context, options client.ConfigListOptions) ([]swarm.Config, error)
 	ConfigInspectWithRaw(ctx context.Context, id string) (swarm.Config, []byte, error)
 	Events(ctx context.Context, options client.EventsListOptions) (<-chan events.Message, <-chan error)
+	// Ping checks that the daemon answers, and negotiates the API version with it.
+	Ping(ctx context.Context) error
 }
 
 // WrapClient creates a new docker client wrapper
@@ -84,4 +86,9 @@ func (wrapper *clientWrapper) ConfigInspectWithRaw(ctx context.Context, id strin
 func (wrapper *clientWrapper) Events(ctx context.Context, options client.EventsListOptions) (<-chan events.Message, <-chan error) {
 	result := wrapper.client.Events(ctx, options)
 	return result.Messages, result.Err
+}
+
+func (wrapper *clientWrapper) Ping(ctx context.Context) error {
+	_, err := wrapper.client.Ping(ctx, client.PingOptions{NegotiateAPIVersion: true})
+	return err
 }
