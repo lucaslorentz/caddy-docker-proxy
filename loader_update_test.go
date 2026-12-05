@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,7 +91,7 @@ func TestUpdate_OverlappingUpdatesPushLatestState(t *testing.T) {
 		dockerClients:   []docker.Client{dockerClient},
 		generator:       generator.CreateGenerator([]docker.Client{dockerClient}, docker.CreateUtils(), options),
 		timer:           time.NewTimer(time.Hour),
-		skipEvents:      []bool{false},
+		skipEvents:      make([]atomic.Bool, 1),
 		serversVersions: utils.NewStringInt64CMap(),
 		serversUpdating: utils.NewStringBoolCMap(),
 		pushConfig: func(server string, postBody []byte) error {
@@ -182,7 +183,7 @@ func TestUpdate_SlowPushDoesNotBlockLaterUpdates(t *testing.T) {
 		dockerClients:   []docker.Client{dockerClient},
 		generator:       generator.CreateGenerator([]docker.Client{dockerClient}, docker.CreateUtils(), options),
 		timer:           time.NewTimer(time.Hour),
-		skipEvents:      []bool{false},
+		skipEvents:      make([]atomic.Bool, 1),
 		serversVersions: utils.NewStringInt64CMap(),
 		serversUpdating: utils.NewStringBoolCMap(),
 		pushConfig: func(server string, postBody []byte) error {
