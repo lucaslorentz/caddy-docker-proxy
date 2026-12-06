@@ -13,7 +13,7 @@ Every time a Docker object changes, the plugin updates the Caddyfile and trigger
 
 ## Table of contents
 
-  * [Basic usage example, using docker compose](#basic-usage-example-using-docker-compose)
+  * [Basic usage example, using docker compose](#basic-usage-example-docker-compose)
   * [Labels to Caddyfile conversion](#labels-to-caddyfile-conversion)
     + [Tokens and arguments](#tokens-and-arguments)
     + [Ordering and isolation](#ordering-and-isolation)
