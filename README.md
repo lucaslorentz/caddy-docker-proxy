@@ -517,7 +517,8 @@ Run `caddy help docker-proxy` to see the raw flag output.
 | CLI flag | Env var | Description |
 |---|---|---|
 | `--mode` | `CADDY_DOCKER_MODE` | Which mode to run: `standalone` \| `controller` \| `server`.<br>**Default:** `standalone` |
-| `--docker-sockets` | `CADDY_DOCKER_SOCKETS` | Comma-separated Docker sockets. A socket that does not answer (a remote host still booting, say) does not stop Caddy: its sites (containers, services and configs) are left out of the Caddyfile, which is logged once, and taken in again once it answers; each socket is checked before every update.<br>**Default:** `DOCKER_HOST` or the default socket |
+| `--docker-sockets` | `CADDY_DOCKER_SOCKETS` | Comma-separated Docker sockets. Caddy does not start if one does not answer (see `--start-with-unreachable-sockets`). A socket that stops answering later is skipped: its sites (containers, services and configs) are left out of the Caddyfile, which is logged once, and taken in again once it answers; each socket is checked before every update.<br>**Default:** `DOCKER_HOST` or the default socket |
+| `--start-with-unreachable-sockets` | `CADDY_DOCKER_START_WITH_UNREACHABLE_SOCKETS` | Start even if Docker sockets do not answer (a remote host still booting, say): they are skipped until they answer, as above.<br>**Default:** `false` |
 | `--docker-certs-path` | `CADDY_DOCKER_CERTS_PATH` | Comma-separated cert paths (one per socket; leave entry empty for sockets without certs) |
 | `--docker-apis-version` | `CADDY_DOCKER_APIS_VERSION` | Comma-separated API versions (one per socket) |
 | `--controller-network` | `CADDY_CONTROLLER_NETWORK` | Network allowed to configure the Caddy server, in CIDR (e.g. `10.200.200.0/24`) |

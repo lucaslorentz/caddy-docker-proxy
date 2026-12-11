@@ -152,3 +152,20 @@ func TestReachability_HostDownIsNotWaitedFor(t *testing.T) {
 	assert.Contains(t, caddyfile, "b.example.com")
 	assert.Contains(t, logs, "Docker host answers again")
 }
+
+func TestReachability_CheckedAheadIsNotPingedAgain(t *testing.T) {
+	host := hostWithSite("a.example.com", "10.0.0.1:80")
+	options := &config.Options{LabelPrefix: DefaultLabelPrefix, DockerSockets: []string{"tcp://a:2375"}}
+	g := CreateGenerator([]docker.Client{host}, createDockerUtilsMock(), options)
+
+	errs := g.CheckReachability(zap.NewNop())
+	assert.Equal(t, []error{nil}, errs)
+	assert.Equal(t, int32(1), host.PingCalls.Load())
+
+	// The first generation uses that check; the next one pings.
+	caddyfile, _ := generate(g)
+	assert.Contains(t, caddyfile, "a.example.com")
+	assert.Equal(t, int32(1), host.PingCalls.Load())
+	generate(g)
+	assert.Equal(t, int32(2), host.PingCalls.Load())
+}

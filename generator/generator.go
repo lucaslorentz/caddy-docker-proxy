@@ -42,6 +42,7 @@ type CaddyfileGenerator struct {
 	probing              []atomic.Bool // per Docker host found down: a background ping is under way
 	answered             []atomic.Bool // per Docker host found down: answered a background ping
 	onHostAnswers        func()
+	checkedAhead         bool // CheckReachability ran: the next generation uses its check
 }
 
 // CreateGenerator creates a new generator
@@ -65,7 +66,11 @@ func CreateGenerator(dockerClients []docker.Client, dockerUtils docker.Utils, op
 func (g *CaddyfileGenerator) GenerateCaddyfile(logger *zap.Logger) ([]byte, []string) {
 	var caddyfileBuffer bytes.Buffer
 
-	g.checkReachability(logger)
+	if g.checkedAhead {
+		g.checkedAhead = false
+	} else {
+		g.checkReachability(logger)
+	}
 
 	ingressNetworks, err := g.getIngressNetworks(logger)
 	if err == nil {

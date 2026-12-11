@@ -21,7 +21,7 @@ const pingTimeout = 5 * time.Second
 // A host already found down is not waited for: it is pinged in the background (one ping at a
 // time), so no update waits up to pingTimeout for a host that is powered off. When it answers,
 // the next generation checks it as usual and takes it in; OnHostAnswers asks for that one.
-func (g *CaddyfileGenerator) checkReachability(logger *zap.Logger) {
+func (g *CaddyfileGenerator) checkReachability(logger *zap.Logger) []error {
 	errs := make([]error, len(g.dockerClients))
 	pinged := make([]bool, len(g.dockerClients))
 	var wg sync.WaitGroup
@@ -61,6 +61,17 @@ func (g *CaddyfileGenerator) checkReachability(logger *zap.Logger) {
 			g.swarmRecheck = true
 		}
 	}
+	return errs
+}
+
+// CheckReachability checks every Docker host now, as a generation does first, and returns the
+// error of each one that does not answer (nil for one that answers, or that was not pinged
+// because it was already found down). The next generation uses this check instead of pinging
+// again.
+func (g *CaddyfileGenerator) CheckReachability(logger *zap.Logger) []error {
+	errs := g.checkReachability(logger)
+	g.checkedAhead = true
+	return errs
 }
 
 // probe pings Docker host i, found down, in the background: when it answers, the next generation

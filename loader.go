@@ -107,10 +107,9 @@ func (dockerLoader *DockerLoader) Start() error {
 
 		wrappedClient := docker.WrapClient(dockerClient)
 
-		// Not pinged here: a socket that does not answer yet (a remote host still booting, say)
-		// must not stop Caddy, nor keep the other hosts' sites from being served. Every update
-		// pings each socket first, uses those that answer and logs when one stops or starts
-		// answering; the API version is negotiated on its first answer.
+		// Not pinged here: each update pings every socket first (see below), uses those that
+		// answer and logs when one stops or starts answering; the API version is negotiated on
+		// its first answer.
 
 		dockerClients = append(dockerClients, wrappedClient)
 	}
@@ -145,6 +144,18 @@ func (dockerLoader *DockerLoader) Start() error {
 		dockerLoader.timer.Reset(dockerLoader.options.EventThrottleInterval)
 	})
 
+	// A socket that does not answer fails the start, unless told to start without it (a remote
+	// host still booting, say): it is then skipped and picked up when it answers. This check is
+	// the first update's: that update does not ping again.
+	if !dockerLoader.options.StartWithUnreachableSockets {
+		for i, err := range dockerLoader.generator.CheckReachability(zap.NewNop()) {
+			if err != nil {
+				log.Error("Docker ping failed", zap.Error(err), zap.String("DockerSocket", dockerLoader.options.DockerSockets[i]))
+				return err
+			}
+		}
+	}
+
 	log.Info(
 		"Start",
 		zap.String("CaddyfilePath", dockerLoader.options.CaddyfilePath),
@@ -158,6 +169,7 @@ func (dockerLoader *DockerLoader) Start() error {
 		zap.Strings("DockerSockets", dockerLoader.options.DockerSockets),
 		zap.Strings("DockerCertsPath", dockerLoader.options.DockerCertsPath),
 		zap.Strings("DockerAPIsVersion", dockerLoader.options.DockerAPIsVersion),
+		zap.Bool("StartWithUnreachableSockets", dockerLoader.options.StartWithUnreachableSockets),
 		zap.String("CaddyfileAutosavePath", CaddyfileAutosavePath),
 	)
 

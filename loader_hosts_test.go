@@ -2,7 +2,10 @@ package caddydockerproxy
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,11 +34,29 @@ func isolate(t *testing.T) {
 	t.Cleanup(func() { CaddyfileAutosavePath = autosavePath })
 }
 
-// stopUpdates waits for Start's first update to check the hosts, then, when the test ends, stops
-// the timer and waits for that update to finish (before the temporary directory goes).
+// answeringSocket is a Docker socket that answers pings (and nothing else).
+func answeringSocket(t *testing.T) string {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/_ping") {
+			w.Header().Set("Api-Version", "1.47")
+			_, _ = w.Write([]byte("OK"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return "tcp://" + server.Listener.Addr().String()
+}
+
+// stopUpdates waits for Start's first update to finish generating, then, when the test ends,
+// stops the timer and waits for any update under way (before the temporary directory goes).
 func stopUpdates(t *testing.T, loader *DockerLoader) {
-	checked := func() bool { return loader.generator.Answering(0) || !loader.generator.Reachable(0) }
-	require.Eventually(t, checked, 10*time.Second, 10*time.Millisecond)
+	generated := func() bool {
+		loader.updateMutex.Lock()
+		defer loader.updateMutex.Unlock()
+		return loader.lastCaddyfile != nil
+	}
+	require.Eventually(t, generated, 10*time.Second, 10*time.Millisecond)
 	t.Cleanup(func() {
 		loader.timer.Stop()
 		loader.updateMutex.Lock()
@@ -43,12 +64,51 @@ func stopUpdates(t *testing.T, loader *DockerLoader) {
 	})
 }
 
-func TestStart_SocketNotAnswering_StartsWithoutIt(t *testing.T) {
+func TestStart_SocketNotAnswering_Fails(t *testing.T) {
 	isolate(t)
 	loader := CreateDockerLoader(&config.Options{
-		DockerSockets:         []string{refusedSocket},
+		DockerSockets:   []string{answeringSocket(t), refusedSocket},
+		PollingInterval: time.Hour,
+	})
+	assert.Error(t, loader.Start())
+}
+
+func TestStart_AllSocketsAnswering_Starts(t *testing.T) {
+	isolate(t)
+	loader := CreateDockerLoader(&config.Options{
+		DockerSockets:         []string{answeringSocket(t), answeringSocket(t)},
 		PollingInterval:       time.Hour,
-		EventThrottleInterval: 100 * time.Millisecond,
+		EventThrottleInterval: time.Hour,
+	})
+	require.NoError(t, loader.Start())
+	stopUpdates(t, loader)
+	assert.True(t, loader.generator.Answering(0))
+	assert.True(t, loader.generator.Answering(1))
+}
+
+func TestStart_StartWithUnreachableSockets_OneDown_StartsWithTheOther(t *testing.T) {
+	isolate(t)
+	loader := CreateDockerLoader(&config.Options{
+		DockerSockets:               []string{refusedSocket, answeringSocket(t)},
+		StartWithUnreachableSockets: true,
+		PollingInterval:             time.Hour,
+		EventThrottleInterval:       time.Hour,
+	})
+	require.NoError(t, loader.Start())
+	stopUpdates(t, loader)
+
+	// The first update finds the first down and skips it, and uses the second.
+	assert.False(t, loader.generator.Reachable(0))
+	assert.True(t, loader.generator.Answering(1))
+}
+
+func TestStart_StartWithUnreachableSockets_NoneAnswering_Starts(t *testing.T) {
+	isolate(t)
+	loader := CreateDockerLoader(&config.Options{
+		DockerSockets:               []string{refusedSocket},
+		StartWithUnreachableSockets: true,
+		PollingInterval:             time.Hour,
+		EventThrottleInterval:       100 * time.Millisecond,
 	})
 	require.NoError(t, loader.Start())
 	stopUpdates(t, loader)
@@ -124,7 +184,7 @@ func TestEvents_EachHostListenedToAtOnce(t *testing.T) {
 func TestStart_NoSocketsGiven_NamesTheDefaultSocket(t *testing.T) {
 	isolate(t)
 	// This machine's Docker, if it runs: its events must not start an update after the test.
-	options := &config.Options{PollingInterval: time.Hour, EventThrottleInterval: time.Hour}
+	options := &config.Options{PollingInterval: time.Hour, EventThrottleInterval: time.Hour, StartWithUnreachableSockets: true}
 	loader := CreateDockerLoader(options)
 	require.NoError(t, loader.Start())
 	stopUpdates(t, loader)
