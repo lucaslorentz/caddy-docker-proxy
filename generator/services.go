@@ -56,6 +56,19 @@ func (g *CaddyfileGenerator) getServiceVirtualIps(service *swarm.Service, logger
 }
 
 func (g *CaddyfileGenerator) getServiceTasksIps(service *swarm.Service, logger *zap.Logger, onlyIngressIps bool) ([]string, error) {
+	return g.getTasksIps(service, logger, onlyIngressIps, false)
+}
+
+// getControlledServerIps returns the IPs of a controlled server service's tasks,
+// including tasks still in state "starting". A task with a healthcheck stays in
+// "starting" until the check passes, and a server only starts listening once it
+// has received a config. Pushing to running tasks only would deadlock such a
+// server, so the controller also configures servers that are still starting.
+func (g *CaddyfileGenerator) getControlledServerIps(service *swarm.Service, logger *zap.Logger) ([]string, error) {
+	return g.getTasksIps(service, logger, false, true)
+}
+
+func (g *CaddyfileGenerator) getTasksIps(service *swarm.Service, logger *zap.Logger, onlyIngressIps bool, includeStarting bool) ([]string, error) {
 	taskListFilter := make(client.Filters)
 	taskListFilter.Add("service", service.ID)
 	taskListFilter.Add("desired-state", "running")
@@ -71,7 +84,8 @@ func (g *CaddyfileGenerator) getServiceTasksIps(service *swarm.Service, logger *
 		}
 
 		for _, task := range tasks {
-			if task.Status.State == swarm.TaskStateRunning {
+			if task.Status.State == swarm.TaskStateRunning ||
+				(includeStarting && task.Status.State == swarm.TaskStateStarting) {
 				hasRunningTasks = true
 				ingressNetworkFromLabel, overrideNetwork := service.Spec.Labels[IngressNetworkLabel]
 

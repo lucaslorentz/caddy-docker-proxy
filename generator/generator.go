@@ -150,7 +150,7 @@ func (g *CaddyfileGenerator) GenerateCaddyfile(logger *zap.Logger) ([]byte, []st
 					logger.Debug("Swarm service", zap.String("service", service.Spec.Name))
 
 					if _, isControlledServer := service.Spec.Labels[g.options.ControlledServersLabel]; isControlledServer {
-						ips, err := g.getServiceTasksIps(&service, logger, false)
+						ips, err := g.getControlledServerIps(&service, logger)
 						if err != nil {
 							logger.Error("Failed to  get Swarm service IPs", zap.String("service", service.Spec.Name), zap.Error(err))
 						} else {
