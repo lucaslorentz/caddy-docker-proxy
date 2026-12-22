@@ -41,12 +41,12 @@ func (block *Block) write(buffer *bytes.Buffer, level int) {
 			buffer.WriteString(" ")
 		}
 
-		if strings.ContainsAny(key, "\n\"") {
+		if strings.ContainsAny(key, "\n\"") && !strings.Contains(key, "`") {
 			// If token has line break or quote, we use backtick for readability
 			buffer.WriteString("`")
-			buffer.WriteString(strings.ReplaceAll(key, "`", "\\`"))
+			buffer.WriteString(key)
 			buffer.WriteString("`")
-		} else if strings.ContainsAny(key, ` `) {
+		} else if key == "" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") {
 			// If token has whitespace, we use duoble quote
 			buffer.WriteString("\"")
 			buffer.WriteString(strings.ReplaceAll(key, "\"", "\\\""))
