@@ -29,6 +29,11 @@ func FromLabels(labels map[string]string, templateData interface{}, templateFunc
 		if err != nil {
 			return nil, err
 		}
+		// A value that is only "" means "no arguments", e.g. compose list syntax
+		// `- caddy.encode.gzip=""`, where the quotes are part of the value.
+		if len(args) == 1 && args[0] == "" {
+			args = nil
+		}
 		block.AddKeys(args...)
 	}
 
