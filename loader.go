@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"os"
@@ -32,7 +33,7 @@ type DockerLoader struct {
 	dockerClients   []docker.Client
 	generator       *generator.CaddyfileGenerator
 	timer           *time.Timer
-	skipEvents      []bool
+	skipEvents      []atomic.Bool // per Docker host: an update is already due (set by events, cleared by update)
 	lastCaddyfile   []byte
 	lastJSONConfig  []byte
 	lastVersion     int64
@@ -104,13 +105,11 @@ func (dockerLoader *DockerLoader) Start() error {
 			return err
 		}
 
-		_, err = dockerClient.Ping(context.Background(), client.PingOptions{NegotiateAPIVersion: true})
-		if err != nil {
-			log.Error("Docker ping failed on specify socket", zap.Error(err), zap.String("DockerSocket", dockerSocket))
-			return err
-		}
-
 		wrappedClient := docker.WrapClient(dockerClient)
+
+		// Not pinged here: each update pings every socket first (see below), uses those that
+		// answer and logs when one stops or starts answering; the API version is negotiated on
+		// its first answer.
 
 		dockerClients = append(dockerClients, wrappedClient)
 	}
@@ -118,31 +117,44 @@ func (dockerLoader *DockerLoader) Start() error {
 	// by default it will used the env docker
 	if len(dockerClients) == 0 {
 		dockerClient, err := client.New(client.FromEnv)
-		dockerLoader.options.DockerSockets = append(dockerLoader.options.DockerSockets, os.Getenv("DOCKER_HOST"))
 		if err != nil {
 			log.Error("Docker connection failed", zap.Error(err))
 			return err
 		}
-
-		_, err = dockerClient.Ping(context.Background(), client.PingOptions{NegotiateAPIVersion: true})
-		if err != nil {
-			log.Error("Docker ping failed", zap.Error(err))
-			return err
-		}
+		// DOCKER_HOST, or the default socket when it is not set: the name its logs give.
+		dockerLoader.options.DockerSockets = append(dockerLoader.options.DockerSockets, dockerClient.DaemonHost())
 
 		wrappedClient := docker.WrapClient(dockerClient)
+
+		// Not pinged here either (see above).
 
 		dockerClients = append(dockerClients, wrappedClient)
 	}
 
 	dockerLoader.dockerClients = dockerClients
-	dockerLoader.skipEvents = make([]bool, len(dockerLoader.dockerClients))
+	dockerLoader.skipEvents = make([]atomic.Bool, len(dockerLoader.dockerClients))
 
 	dockerLoader.generator = generator.CreateGenerator(
 		dockerClients,
 		docker.CreateUtils(),
 		dockerLoader.options,
 	)
+	// A host found down that answers again: update now, not at the next poll.
+	dockerLoader.generator.OnHostAnswers(func() {
+		dockerLoader.timer.Reset(dockerLoader.options.EventThrottleInterval)
+	})
+
+	// A socket that does not answer fails the start, unless told to start without it (a remote
+	// host still booting, say): it is then skipped and picked up when it answers. This check is
+	// the first update's: that update does not ping again.
+	if !dockerLoader.options.StartWithUnreachableSockets {
+		for i, err := range dockerLoader.generator.CheckReachability(zap.NewNop()) {
+			if err != nil {
+				log.Error("Docker ping failed", zap.Error(err), zap.String("DockerSocket", dockerLoader.options.DockerSockets[i]))
+				return err
+			}
+		}
+	}
 
 	log.Info(
 		"Start",
@@ -157,6 +169,7 @@ func (dockerLoader *DockerLoader) Start() error {
 		zap.Strings("DockerSockets", dockerLoader.options.DockerSockets),
 		zap.Strings("DockerCertsPath", dockerLoader.options.DockerCertsPath),
 		zap.Strings("DockerAPIsVersion", dockerLoader.options.DockerAPIsVersion),
+		zap.Bool("StartWithUnreachableSockets", dockerLoader.options.StartWithUnreachableSockets),
 		zap.String("CaddyfileAutosavePath", CaddyfileAutosavePath),
 	)
 
@@ -172,14 +185,32 @@ func (dockerLoader *DockerLoader) Start() error {
 	return nil
 }
 
+// How long to wait before listening to a Docker host's events again, after its stream ended.
+const eventsRetryInterval = 30 * time.Second
+
+// monitorEvents listens to every Docker host's events at once, each in its own goroutine, so
+// one host's stream never holds up another's.
 func (dockerLoader *DockerLoader) monitorEvents() {
-	for {
-		dockerLoader.listenEvents()
-		time.Sleep(30 * time.Second)
+	for i := range dockerLoader.dockerClients {
+		go dockerLoader.monitorHostEvents(i)
 	}
 }
 
-func (dockerLoader *DockerLoader) listenEvents() {
+// monitorHostEvents listens to Docker host i's events for ever: again after its stream ends, and
+// only once an update found the host answering (an update logs a host that is down; the first
+// update after it answers again lets this listen again).
+func (dockerLoader *DockerLoader) monitorHostEvents(i int) {
+	for {
+		if !dockerLoader.generator.Answering(i) {
+			time.Sleep(time.Second)
+			continue
+		}
+		dockerLoader.listenEvents(i)
+		time.Sleep(eventsRetryInterval)
+	}
+}
+
+func (dockerLoader *DockerLoader) listenEvents(i int) {
 	args := make(client.Filters)
 	if !isTrue.MatchString(os.Getenv("CADDY_DOCKER_NO_SCOPE")) {
 		// This env var is useful for Podman where in some instances the scope can cause some issues.
@@ -191,48 +222,48 @@ func (dockerLoader *DockerLoader) listenEvents() {
 	args.Add("type", "config")
 	args.Add("type", "network")
 
-	for i, dockerClient := range dockerLoader.dockerClients {
-		context, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-		eventsChan, errorChan := dockerClient.Events(context, client.EventsListOptions{
-			Filters: args,
-		})
+	eventsChan, errorChan := dockerLoader.dockerClients[i].Events(ctx, client.EventsListOptions{
+		Filters: args,
+	})
 
-		log := logger()
-		log.Info("Connecting to docker events", zap.String("DockerSocket", dockerLoader.options.DockerSockets[i]))
+	log := logger()
+	log.Info("Connecting to docker events", zap.String("DockerSocket", dockerLoader.options.DockerSockets[i]))
 
-	ListenEvents:
-		for {
-			select {
-			case event := <-eventsChan:
-				if dockerLoader.skipEvents[i] {
-					continue
-				}
-
-				update := (event.Type == "container" && event.Action == "create") ||
-					(event.Type == "container" && event.Action == "start") ||
-					(event.Type == "container" && event.Action == "stop") ||
-					(event.Type == "container" && event.Action == "die") ||
-					(event.Type == "container" && event.Action == "destroy") ||
-					(event.Type == "service" && event.Action == "create") ||
-					(event.Type == "service" && event.Action == "update") ||
-					(event.Type == "service" && event.Action == "remove") ||
-					(event.Type == "config" && event.Action == "create") ||
-					(event.Type == "config" && event.Action == "remove") ||
-					(event.Type == "network" && event.Action == "connect") ||
-					(event.Type == "network" && event.Action == "disconnect")
-
-				if update {
-					dockerLoader.skipEvents[i] = true
-					dockerLoader.timer.Reset(dockerLoader.options.EventThrottleInterval)
-				}
-			case err := <-errorChan:
-				cancel()
-				if err != nil {
-					log.Error("Docker events error", zap.Error(err))
-				}
-				break ListenEvents
+	for {
+		select {
+		case event := <-eventsChan:
+			if dockerLoader.skipEvents[i].Load() {
+				continue
 			}
+
+			update := (event.Type == "container" && event.Action == "create") ||
+				(event.Type == "container" && event.Action == "start") ||
+				(event.Type == "container" && event.Action == "stop") ||
+				(event.Type == "container" && event.Action == "die") ||
+				(event.Type == "container" && event.Action == "destroy") ||
+				(event.Type == "service" && event.Action == "create") ||
+				(event.Type == "service" && event.Action == "update") ||
+				(event.Type == "service" && event.Action == "remove") ||
+				(event.Type == "config" && event.Action == "create") ||
+				(event.Type == "config" && event.Action == "remove") ||
+				(event.Type == "network" && event.Action == "connect") ||
+				(event.Type == "network" && event.Action == "disconnect")
+
+			if update {
+				dockerLoader.skipEvents[i].Store(true)
+				dockerLoader.timer.Reset(dockerLoader.options.EventThrottleInterval)
+			}
+		case err := <-errorChan:
+			if err != nil && dockerLoader.generator.Answering(i) {
+				log.Error("Docker events error", zap.Error(err), zap.String("DockerSocket", dockerLoader.options.DockerSockets[i]))
+			}
+			// The stream ends when the daemon stops (or its connection breaks): update now, which
+			// checks the host, instead of serving its sites until the next poll.
+			dockerLoader.timer.Reset(dockerLoader.options.EventThrottleInterval)
+			return
 		}
 	}
 }
@@ -273,8 +304,8 @@ func (dockerLoader *DockerLoader) generateConfig() ([]string, bool) {
 	defer dockerLoader.updateMutex.Unlock()
 
 	dockerLoader.timer.Reset(dockerLoader.options.PollingInterval)
-	for i := 0; i < len(dockerLoader.skipEvents); i++ {
-		dockerLoader.skipEvents[i] = false
+	for i := range dockerLoader.skipEvents {
+		dockerLoader.skipEvents[i].Store(false)
 	}
 
 	// Don't cache the logger more globally, it can change based on config reloads

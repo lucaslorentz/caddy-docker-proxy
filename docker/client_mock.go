@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/events"
@@ -24,6 +25,9 @@ type ClientMock struct {
 	NetworkInspectData   map[string]network.Inspect
 	EventsChannel        chan events.Message
 	ErrorsChannel        chan error
+	PingErr              error
+	PingCalls            atomic.Int32
+	PingFunc             func(ctx context.Context) error // instead of PingErr, when set
 }
 
 // ContainerList list all containers
@@ -100,4 +104,13 @@ func filterMatches(filters client.Filters, term string, value string) bool {
 		return true
 	}
 	return values[value]
+}
+
+// Ping returns PingErr: nil for a daemon that answers
+func (mock *ClientMock) Ping(ctx context.Context) error {
+	mock.PingCalls.Add(1)
+	if mock.PingFunc != nil {
+		return mock.PingFunc(ctx)
+	}
+	return mock.PingErr
 }

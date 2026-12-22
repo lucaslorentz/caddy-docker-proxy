@@ -41,6 +41,9 @@ func init() {
 			fs.String("docker-apis-version", "",
 				"Docker socket apis version comma separate")
 
+			fs.Bool("start-with-unreachable-sockets", false,
+				"Start even if Docker sockets don't answer, and pick them up when they do")
+
 			fs.String("controller-network", "",
 				"Network allowed to configure caddy server in CIDR notation. Ex: 10.200.200.0/24")
 
@@ -230,6 +233,7 @@ func createOptions(flags caddycmd.Flags) *config.Options {
 	dockerSocketsFlag := flags.String("docker-sockets")
 	dockerCertsPathFlag := flags.String("docker-certs-path")
 	dockerAPIsVersionFlag := flags.String("docker-apis-version")
+	startWithUnreachableSocketsFlag := flags.Bool("start-with-unreachable-sockets")
 	ingressNetworksFlag := flags.String("ingress-networks")
 	logLevelFlag := flags.String("log-level")
 	logFormatFlag := flags.String("log-format")
@@ -275,6 +279,12 @@ func createOptions(flags caddycmd.Flags) *config.Options {
 		options.DockerAPIsVersion = strings.Split(dockerAPIsVersionEnv, ",")
 	} else {
 		options.DockerAPIsVersion = strings.Split(dockerAPIsVersionFlag, ",")
+	}
+
+	if startWithUnreachableSocketsEnv := os.Getenv("CADDY_DOCKER_START_WITH_UNREACHABLE_SOCKETS"); startWithUnreachableSocketsEnv != "" {
+		options.StartWithUnreachableSockets = isTrue.MatchString(startWithUnreachableSocketsEnv)
+	} else {
+		options.StartWithUnreachableSockets = startWithUnreachableSocketsFlag
 	}
 
 	if controllerIPRangeEnv := os.Getenv("CADDY_CONTROLLER_NETWORK"); controllerIPRangeEnv != "" {
