@@ -1,0 +1,12 @@
+caddy             = localhost
+caddy.encode.gzip = ""
+caddy.uri         = replace /api ""
+caddy.respond     = "say \"hi\" `now`" 200
+----------
+localhost {
+	encode {
+		gzip
+	}
+	respond "say \"hi\" `now`" 200
+	uri replace /api ""
+}
