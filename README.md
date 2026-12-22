@@ -306,7 +306,7 @@ caddy.respond: /info "{{index .Names 0}}"
 respond /info "mycontainer"
 ```
 
-Sometimes it's not possile to have labels with empty values, like when using some UI to manage Docker. If that's the case, you can also use our support for go lang templates to generate empty labels.
+Sometimes it's not possible to have labels with empty values, like when using some UI to manage Docker. If that's the case, you can also use our support for go lang templates to generate empty labels.
 ```
 caddy.directive: {{""}}
 ↓
