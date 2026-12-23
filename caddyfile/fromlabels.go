@@ -2,6 +2,7 @@ package caddyfile
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -20,7 +21,10 @@ func FromLabels(labels map[string]string, templateData interface{}, templateFunc
 
 	blocksByPath := map[string]*Block{}
 	for label, value := range labels {
-		block := getOrCreateBlock(container, label, blocksByPath)
+		block, err := getOrCreateBlock(container, label, blocksByPath)
+		if err != nil {
+			return nil, fmt.Errorf("invalid label %q: %w", label, err)
+		}
 		argsText, err := processVariables(templateData, templateFuncs, value)
 		if err != nil {
 			return nil, err
@@ -40,12 +44,15 @@ func FromLabels(labels map[string]string, templateData interface{}, templateFunc
 	return container, nil
 }
 
-func getOrCreateBlock(container *Container, path string, blocksByPath map[string]*Block) *Block {
+func getOrCreateBlock(container *Container, path string, blocksByPath map[string]*Block) (*Block, error) {
 	if block, blockExists := blocksByPath[path]; blockExists {
-		return block
+		return block, nil
 	}
 
-	parentPath, order, name := parsePath(strings.ReplaceAll(path, `\.`, escapedDotPlaceholder))
+	parentPath, order, name, err := parsePath(strings.ReplaceAll(path, `\.`, escapedDotPlaceholder))
+	if err != nil {
+		return nil, err
+	}
 	parentPath = strings.ReplaceAll(parentPath, escapedDotPlaceholder, `\.`)
 	name = strings.ReplaceAll(name, escapedDotPlaceholder, ".")
 
@@ -53,7 +60,10 @@ func getOrCreateBlock(container *Container, path string, blocksByPath map[string
 	block.Order = order
 
 	if parentPath != "" {
-		parentBlock := getOrCreateBlock(container, parentPath, blocksByPath)
+		parentBlock, err := getOrCreateBlock(container, parentPath, blocksByPath)
+		if err != nil {
+			return nil, err
+		}
 		block.AddKeys(name)
 		parentBlock.AddBlock(block)
 	} else {
@@ -62,18 +72,21 @@ func getOrCreateBlock(container *Container, path string, blocksByPath map[string
 
 	blocksByPath[path] = block
 
-	return block
+	return block, nil
 }
 
-func parsePath(path string) (string, int, string) {
+func parsePath(path string) (string, int, string, error) {
 	match := labelParserRegex.FindStringSubmatch(path)
+	if match == nil {
+		return "", 0, "", fmt.Errorf("missing name after %q", path)
+	}
 	parentPath := match[1]
 	order := math.MaxInt32
 	if match[2] != "" {
 		order, _ = strconv.Atoi(match[2])
 	}
 	name := match[3]
-	return parentPath, order, name
+	return parentPath, order, name, nil
 }
 
 func processVariables(data interface{}, funcs template.FuncMap, content string) (string, error) {
