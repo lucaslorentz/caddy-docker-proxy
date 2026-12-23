@@ -46,8 +46,8 @@ func (block *Block) write(buffer *bytes.Buffer, level int) {
 			buffer.WriteString("`")
 			buffer.WriteString(key)
 			buffer.WriteString("`")
-		} else if key == "" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") {
-			// If token has whitespace, we use duoble quote
+		} else if key == "" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") || strings.HasPrefix(key, "#") {
+			// If token has whitespace or would start a comment, we use duoble quote
 			buffer.WriteString("\"")
 			buffer.WriteString(strings.ReplaceAll(key, "\"", "\\\""))
 			buffer.WriteString("\"")
