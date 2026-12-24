@@ -46,8 +46,10 @@ func (block *Block) write(buffer *bytes.Buffer, level int) {
 			buffer.WriteString("`")
 			buffer.WriteString(key)
 			buffer.WriteString("`")
-		} else if key == "" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") {
-			// If token has whitespace, we use duoble quote
+		} else if key == "" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") || (needsWhitespace && strings.HasPrefix(key, "#")) {
+			// If token has whitespace, or is an argument that would start a comment, we use
+			// double quote. A directive name starting with "#" stays bare: a label such as
+			// "caddy.#respond" is a comment, not a block for Caddy to reject.
 			buffer.WriteString("\"")
 			buffer.WriteString(strings.ReplaceAll(key, "\"", "\\\""))
 			buffer.WriteString("\"")
