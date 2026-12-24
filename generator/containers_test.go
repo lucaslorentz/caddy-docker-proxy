@@ -532,3 +532,43 @@ func TestContainers_LowestExposedPortFailureDoesNotAffectOthers(t *testing.T) {
 
 	testGeneration(t, dockerClient, nil, expectedCaddyfile, expectedLogs)
 }
+
+// A label without a name after a dot, such as "caddy." or "caddy..tls", only
+// makes the generator skip that container.
+func TestContainers_LabelWithoutNameDoesNotAffectOthers(t *testing.T) {
+	newContainer := func(id string, name string, ip string, label string) container.Summary {
+		return container.Summary{
+			ID:    id,
+			Names: []string{"/" + name},
+			NetworkSettings: &container.NetworkSettingsSummary{
+				Networks: map[string]*network.EndpointSettings{
+					"caddy-network": {
+						IPAddress: netip.MustParseAddr(ip),
+						NetworkID: caddyNetworkID,
+					},
+				},
+			},
+			Labels: map[string]string{
+				fmtLabel("%s"): name + ".testdomain.com",
+				label:          "{{upstreams}}",
+			},
+		}
+	}
+
+	dockerClient := createBasicDockerClientMock()
+	dockerClient.ContainersData = []container.Summary{
+		newContainer("CONTAINER-1", "trailing-dot", "172.17.0.2", fmtLabel("%s.")),
+		newContainer("CONTAINER-2", "double-dot", "172.17.0.3", fmtLabel("%s..reverse_proxy")),
+		newContainer("CONTAINER-3", "valid", "172.17.0.4", fmtLabel("%s.reverse_proxy")),
+	}
+
+	const expectedCaddyfile = "valid.testdomain.com {\n" +
+		"	reverse_proxy 172.17.0.4\n" +
+		"}\n"
+
+	const expectedLogs = commonLogs +
+		`ERROR	Failed to get Container Caddyfile	{"container": "CONTAINER-1", "error": "invalid label \"caddy.\": missing name after \"caddy.\""}` + newLine +
+		`ERROR	Failed to get Container Caddyfile	{"container": "CONTAINER-2", "error": "invalid label \"caddy..reverse_proxy\": missing name after \"caddy.\""}` + newLine
+
+	testGeneration(t, dockerClient, nil, expectedCaddyfile, expectedLogs)
+}
