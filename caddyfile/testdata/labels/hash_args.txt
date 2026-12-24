@@ -1,9 +1,11 @@
 caddy                = localhost
+caddy.#log           = disabled
 caddy.header         = X-Theme-Color "#336699"
 caddy.redir          = /docs /guide#intro
 caddy.respond        = "#ok" 200
 ----------
 localhost {
+	#log disabled
 	header X-Theme-Color "#336699"
 	redir /docs /guide#intro
 	respond "#ok" 200
