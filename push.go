@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 
 	"github.com/caddyserver/caddy/v2"
@@ -28,7 +29,7 @@ func pushLocal(postBody []byte) (err error) {
 
 // pushRemoteAdmin POSTs the config to a controlled server's admin API.
 func pushRemoteAdmin(server string, postBody []byte) error {
-	url := "http://" + server + ":2019/load"
+	url := "http://" + net.JoinHostPort(server, "2019") + "/load"
 
 	req, err := http.NewRequest("POST", url, bytes.NewBuffer(postBody))
 	if err != nil {

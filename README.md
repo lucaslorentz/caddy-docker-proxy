@@ -323,7 +323,7 @@ Returns all addresses for the current Docker resource separated by whitespace.
 
 For services, that would be the service DNS name when **proxy-service-tasks** is **false**, or all running tasks IPs when **proxy-service-tasks** is **true**.
 
-For containers, that would be the container IPs.
+For containers, that would be the container IPs. The IPv6 address is used only for containers without an IPv4 address.
 
 Only containers/services that are connected to Caddy ingress networks are used.
 

@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,9 @@ func labelsToCaddyfile(labels map[string]string, templateData interface{}, getTa
 		sort.Strings(targets)
 		transformed := []string{}
 		for _, target := range targets {
+			if addr, parseErr := netip.ParseAddr(target); parseErr == nil && addr.Is6() {
+				target = "[" + target + "]"
+			}
 			for _, param := range options {
 				if protocol, isProtocol := param.(string); isProtocol {
 					target = protocol + "://" + target

@@ -72,6 +72,55 @@ func TestContainers_PicksRightNetwork(t *testing.T) {
 	testGeneration(t, dockerClient, nil, expectedCaddyfile, expectedLogs)
 }
 
+func TestContainers_IPv6OnlyNetwork(t *testing.T) {
+	dockerClient := createBasicDockerClientMock()
+	dockerClient.ContainersData = []container.Summary{
+		{
+			NetworkSettings: &container.NetworkSettingsSummary{
+				Networks: map[string]*network.EndpointSettings{
+					"caddy-network": {
+						GlobalIPv6Address: netip.MustParseAddr("fd00::2"),
+						NetworkID:         caddyNetworkID,
+					},
+				},
+			},
+			Labels: map[string]string{
+				fmtLabel("%s"):                 "ipv6.testdomain.com",
+				fmtLabel("%s.0_reverse_proxy"): "/a {{upstreams}}",
+				fmtLabel("%s.1_reverse_proxy"): "/b {{upstreams 8080}}",
+				fmtLabel("%s.2_reverse_proxy"): "/c {{upstreams https 8443}}",
+			},
+		},
+		{
+			// The IPv4 address is still preferred when there are both
+			NetworkSettings: &container.NetworkSettingsSummary{
+				Networks: map[string]*network.EndpointSettings{
+					"caddy-network": {
+						IPAddress:         netip.MustParseAddr("172.17.0.3"),
+						GlobalIPv6Address: netip.MustParseAddr("fd00::3"),
+						NetworkID:         caddyNetworkID,
+					},
+				},
+			},
+			Labels: map[string]string{
+				fmtLabel("%s"):               "both.testdomain.com",
+				fmtLabel("%s.reverse_proxy"): "{{upstreams 8080}}",
+			},
+		},
+	}
+
+	const expectedCaddyfile = "both.testdomain.com {\n" +
+		"	reverse_proxy 172.17.0.3:8080\n" +
+		"}\n" +
+		"ipv6.testdomain.com {\n" +
+		"	reverse_proxy /a [fd00::2]\n" +
+		"	reverse_proxy /b [fd00::2]:8080\n" +
+		"	reverse_proxy /c https://[fd00::2]:8443\n" +
+		"}\n"
+
+	testGeneration(t, dockerClient, nil, expectedCaddyfile, commonLogs)
+}
+
 func TestContainers_DifferentNetwork(t *testing.T) {
 	dockerClient := createBasicDockerClientMock()
 	dockerClient.ContainersData = []container.Summary{
