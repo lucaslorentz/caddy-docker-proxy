@@ -12,6 +12,7 @@ import (
 
 func TestGetServerAdminListen(t *testing.T) {
 	assert.Equal(t, "tcp/10.0.0.2:2019", getServerAdminListen(&config.Options{}, "10.0.0.2"))
+	assert.Equal(t, "tcp/[fd00::2]:2019", getServerAdminListen(&config.Options{}, "fd00::2"))
 	assert.Equal(t, "tcp/0.0.0.0:2019", getServerAdminListen(&config.Options{AdminListen: "tcp/0.0.0.0:2019"}, "10.0.0.2"))
 }
 

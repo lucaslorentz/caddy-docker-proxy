@@ -60,6 +60,9 @@ func (g *CaddyfileGenerator) getContainerIPAddresses(container *container.Summar
 			inIngressNetwork = true
 			if network.IPAddress.IsValid() {
 				ips = append(ips, network.IPAddress.String())
+			} else if network.GlobalIPv6Address.IsValid() {
+				// The container is in an IPv6-only network
+				ips = append(ips, network.GlobalIPv6Address.String())
 			}
 		}
 	}

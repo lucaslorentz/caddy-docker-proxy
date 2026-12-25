@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -455,5 +456,5 @@ func getServerAdminListen(options *config.Options, server string) string {
 	if options.AdminListen != "" {
 		return options.AdminListen
 	}
-	return "tcp/" + server + ":2019"
+	return "tcp/" + net.JoinHostPort(server, "2019")
 }
