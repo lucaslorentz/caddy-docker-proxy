@@ -482,7 +482,7 @@ Each caddy docker proxy instance can be executed in one of the following modes.
 
 Acts as a proxy to your Docker resources. The server starts without any configuration, and will not serve anything until it is configured by a "controller".
 
-In order to make a server discoverable and configurable by controllers, you need to mark it with label `caddy_controlled_server` and define the controller network via CLI option `controller-network` or environment variable `CADDY_CONTROLLER_NETWORK`.
+In order to make a server discoverable and configurable by controllers, you need to mark it with label `caddy_controlled_server` (or `<prefix>_controlled_server` when using a custom label prefix) and define the controller network via CLI option `controller-network` or environment variable `CADDY_CONTROLLER_NETWORK`.
 
 Server instances doesn't need access to Docker host socket and you can run it in manager or worker nodes.
 
