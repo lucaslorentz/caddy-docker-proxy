@@ -37,3 +37,14 @@ func (m *StringInt64CMap) Delete(key string) {
 	defer m.mutex.Unlock()
 	delete(m.internal, key)
 }
+
+// DeleteFunc deletes the values whose key matches del
+func (m *StringInt64CMap) DeleteFunc(del func(key string) bool) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	for key := range m.internal {
+		if del(key) {
+			delete(m.internal, key)
+		}
+	}
+}

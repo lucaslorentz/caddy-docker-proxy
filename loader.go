@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -236,6 +237,14 @@ func (dockerLoader *DockerLoader) listenEvents(i int) {
 	for {
 		select {
 		case event := <-eventsChan:
+			// Before the check below: a restart fires several events, and those after the first
+			// are skipped.
+			if event.Type == "container" && event.Action == "start" {
+				if _, isControlledServer := event.Actor.Attributes[dockerLoader.options.ControlledServersLabel]; isControlledServer {
+					dockerLoader.forgetServersExcept(nil)
+				}
+			}
+
 			if dockerLoader.skipEvents[i].Load() {
 				continue
 			}
@@ -312,6 +321,7 @@ func (dockerLoader *DockerLoader) generateConfig() ([]string, bool) {
 	// Don't cache the logger more globally, it can change based on config reloads
 	log := logger()
 	caddyfile, controlledServers := dockerLoader.generator.GenerateCaddyfile(log)
+	dockerLoader.forgetServersExcept(controlledServers)
 
 	caddyfileChanged := !bytes.Equal(dockerLoader.lastCaddyfile, caddyfile)
 
@@ -354,6 +364,15 @@ func (dockerLoader *DockerLoader) generateConfig() ([]string, bool) {
 // localServer is the controlledServers entry that represents this in-process
 // Caddy. It is pushed via caddy.Load instead of the admin API.
 const localServer = "localhost"
+
+// forgetServersExcept forgets which version the remote servers have, except those given, so the
+// next update sends them the configuration again. A server that starts has none, but can have the
+// IP address of one that was up to date.
+func (dockerLoader *DockerLoader) forgetServersExcept(servers []string) {
+	dockerLoader.serversVersions.DeleteFunc(func(server string) bool {
+		return server != localServer && !slices.Contains(servers, server)
+	})
+}
 
 func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string) {
 	defer wg.Done()
