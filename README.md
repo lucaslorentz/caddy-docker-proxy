@@ -4,6 +4,11 @@
 ## Introduction
 This plugin enables Caddy to be used as a reverse proxy for Docker containers via labels.
 
+### Why?
+When you run several web services in Docker on one host, they can't all listen on ports 80 and 443. A reverse proxy takes those ports and forwards each request to the right container, usually by domain name. It is also the natural place to handle TLS, so the services themselves don't need to manage certificates.
+
+The usual approach is a separate proxy config file that you edit every time a service is added, renamed or removed. With this plugin, the routing for a service lives in that service's own labels, next to the rest of its definition. Caddy picks up the change when the container starts or stops, and gets certificates for new domains through its [automatic HTTPS](https://caddyserver.com/docs/automatic-https).
+
 ## How does it work?
 The plugin scans Docker metadata, looking for labels indicating that the service or container should be served by Caddy.
 
