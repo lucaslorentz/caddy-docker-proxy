@@ -2,10 +2,13 @@ package caddydockerproxy
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/caddyserver/caddy/v2"
 )
@@ -27,9 +30,44 @@ func pushLocal(postBody []byte) (err error) {
 	return caddy.Load(postBody, false)
 }
 
+// remoteAdminPort is the admin API port of controlled servers.
+var remoteAdminPort = "2019"
+
+func remoteAdminURL(server string, path string) string {
+	return "http://" + net.JoinHostPort(server, remoteAdminPort) + path
+}
+
+var configCheckClient = &http.Client{Timeout: 10 * time.Second}
+
+// configID names a config after its content, so it stays the same across
+// controller restarts and replicas.
+func configID(config []byte) string {
+	sum := sha256.Sum256(config)
+	return "docker-proxy-" + new(big.Int).SetBytes(sum[:]).Text(62)
+}
+
+// withConfigID tags a config, a non-empty JSON object, with Caddy's "@id".
+func withConfigID(config []byte, id string) []byte {
+	return append([]byte(`{"@id":"`+id+`",`), config[1:]...)
+}
+
+// hasRemoteConfig asks a server whether it still has the config with this id.
+// It requests a small part of it, as the whole config is not needed.
+func hasRemoteConfig(server string, id string) (bool, error) {
+	resp, err := configCheckClient.Get(remoteAdminURL(server, "/id/"+id+"/admin/listen"))
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return false, err
+	}
+	return resp.StatusCode == http.StatusOK, nil
+}
+
 // pushRemoteAdmin POSTs the config to a controlled server's admin API.
 func pushRemoteAdmin(server string, postBody []byte) error {
-	url := "http://" + net.JoinHostPort(server, "2019") + "/load"
+	url := remoteAdminURL(server, "/load")
 
 	req, err := http.NewRequest("POST", url, bytes.NewBuffer(postBody))
 	if err != nil {

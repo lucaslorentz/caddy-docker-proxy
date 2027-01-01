@@ -368,10 +368,12 @@ func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string
 	defer dockerLoader.serversUpdating.Delete(server)
 
 	// Read the version and its config together, so a push never sends one
-	// version's config labelled as another.
+	// version's config labelled as another. Only the local Caddy is tracked by
+	// version: it cannot restart without this process. Remote servers are asked
+	// below what they have.
 	dockerLoader.updateMutex.Lock()
 	version := dockerLoader.lastVersion
-	upToDate := dockerLoader.serversVersions.Get(server) >= version
+	upToDate := version == 0 || server == localServer && dockerLoader.serversVersions.Get(server) >= version
 	var postBody []byte
 	var err error
 	if !upToDate {
@@ -379,18 +381,34 @@ func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string
 	}
 	dockerLoader.updateMutex.Unlock()
 
-	// Skip servers that already have this version
+	// Nothing to send yet, or the local Caddy already has this version
 	if upToDate {
 		return
 	}
 
 	log := logger()
-	log.Info("Sending configuration to", zap.String("server", server))
 
 	if err != nil {
 		log.Error("Failed to prepare configuration for", zap.String("server", server), zap.Error(err))
 		return
 	}
+
+	if server != localServer {
+		// A server that restarted has lost its config and may keep its address,
+		// so ask it rather than remember what was sent.
+		id := configID(postBody)
+		loaded, err := hasRemoteConfig(server, id)
+		if err != nil {
+			log.Error("Failed to check configuration of", zap.String("server", server), zap.Error(err))
+			return
+		}
+		if loaded {
+			return
+		}
+		postBody = withConfigID(postBody, id)
+	}
+
+	log.Info("Sending configuration to", zap.String("server", server))
 
 	err = dockerLoader.push(server, postBody)
 	if err != nil {
@@ -398,7 +416,9 @@ func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string
 		return
 	}
 
-	dockerLoader.serversVersions.Set(server, version)
+	if server == localServer {
+		dockerLoader.serversVersions.Set(server, version)
+	}
 
 	log.Info("Successfully configured", zap.String("server", server))
 }
