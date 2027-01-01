@@ -1,0 +1,10 @@
+caddy           = localhost
+caddy.0_root    = * `C:\my site\`
+caddy.1_root    = /a `C:\site\`
+caddy.2_respond = "ok" 200
+----------
+localhost {
+	root * `C:\my site\`
+	root /a `C:\site\`
+	respond ok 200
+}

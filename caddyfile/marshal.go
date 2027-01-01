@@ -41,8 +41,10 @@ func (block *Block) write(buffer *bytes.Buffer, level int) {
 			buffer.WriteString(" ")
 		}
 
-		if strings.ContainsAny(key, "\n\"") && !strings.Contains(key, "`") {
-			// If token has line break or quote, we use backtick for readability
+		if (strings.ContainsAny(key, "\n\"") || strings.HasSuffix(key, "\\")) && !strings.Contains(key, "`") {
+			// If token has line break or quote, we use backtick for readability. A backslash at
+			// the end needs it as well: it would escape the closing double quote, or the line
+			// break when the token has no quotes.
 			buffer.WriteString("`")
 			buffer.WriteString(key)
 			buffer.WriteString("`")
