@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig"
@@ -36,9 +37,8 @@ func TestUpdateServer_SendsConfigAgainToRestartedServer(t *testing.T) {
 	newController := func() *DockerLoader {
 		return &DockerLoader{
 			options:         &config.Options{Mode: config.Controller, AdminListen: listen},
+			timer:           time.NewTimer(time.Hour),
 			lastJSONConfig:  configJSON,
-			lastVersion:     1,
-			serversVersions: utils.NewStringInt64CMap(),
 			serversUpdating: utils.NewStringBoolCMap(),
 			pushConfig: func(server string, postBody []byte) error {
 				pushes++
@@ -69,7 +69,6 @@ func TestUpdateServer_SendsConfigAgainToRestartedServer(t *testing.T) {
 
 	controller.lastJSONConfig, _, err = caddyconfig.GetAdapter("caddyfile").Adapt([]byte(":0 {\n\trespond changed\n}\n"), nil)
 	require.NoError(t, err)
-	controller.lastVersion++
 	update(controller)
 	assert.Equal(t, 3, pushes, "a changed config is sent")
 
@@ -81,7 +80,6 @@ func TestUpdateServer_SendsConfigAgainToRestartedServer(t *testing.T) {
 func TestUpdateServer_SendsNothingBeforeTheFirstValidConfig(t *testing.T) {
 	loader := &DockerLoader{
 		options:         &config.Options{},
-		serversVersions: utils.NewStringInt64CMap(),
 		serversUpdating: utils.NewStringBoolCMap(),
 		pushConfig: func(string, []byte) error {
 			t.Fatal("nothing to send")

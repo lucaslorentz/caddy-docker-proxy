@@ -37,12 +37,11 @@ type DockerLoader struct {
 	skipEvents      []atomic.Bool // per Docker host: an update is already due (set by events, cleared by update)
 	lastCaddyfile   []byte
 	lastJSONConfig  []byte
-	lastVersion     int64
-	serversVersions *utils.StringInt64CMap
+	localConfigID   atomic.Value // string: ID of the config the local Caddy has
 	serversUpdating *utils.StringBoolCMap
 	caddyLogging    *caddy.Logging
-	// updateMutex serializes config generation and guards lastCaddyfile,
-	// lastJSONConfig and lastVersion. update() runs from time.AfterFunc, and an
+	// updateMutex serializes config generation and guards lastCaddyfile and
+	// lastJSONConfig. update() runs from time.AfterFunc, and an
 	// event can reset the timer while a previous update is still running.
 	updateMutex sync.Mutex
 	// pushConfig sends a config to a server; nil uses the real push.
@@ -53,7 +52,6 @@ type DockerLoader struct {
 func CreateDockerLoader(options *config.Options) *DockerLoader {
 	return &DockerLoader{
 		options:         options,
-		serversVersions: utils.NewStringInt64CMap(),
 		serversUpdating: utils.NewStringBoolCMap(),
 		caddyLogging:    buildCaddyLoggingConfig(options),
 	}
@@ -294,12 +292,12 @@ func (dockerLoader *DockerLoader) update() bool {
 	return true
 }
 
-// generateConfig regenerates the Caddyfile and, when it changed, the JSON config
-// and version. Overlapping runs would race on lastCaddyfile, lastJSONConfig and
-// lastVersion: one that read Docker state earlier could finish later and leave
-// its older JSON as the latest version. If that happens after the newer
-// Caddyfile was recorded, nothing looks changed afterwards and the stale config
-// stays loaded until the next real change. So generation is serialized.
+// generateConfig regenerates the Caddyfile and, when it changed, the JSON config.
+// Overlapping runs would race on lastCaddyfile and lastJSONConfig: one that
+// read Docker state earlier could finish later and leave its older JSON as the
+// latest config. If that happens after the newer Caddyfile was recorded, nothing
+// looks changed afterwards and the stale config stays loaded until the next
+// real change. So generation is serialized.
 func (dockerLoader *DockerLoader) generateConfig() ([]string, bool) {
 	dockerLoader.updateMutex.Lock()
 	defer dockerLoader.updateMutex.Unlock()
@@ -345,7 +343,6 @@ func (dockerLoader *DockerLoader) generateConfig() ([]string, bool) {
 		log.Debug("New Config JSON", zap.ByteString("json", configJSON))
 
 		dockerLoader.lastJSONConfig = configJSON
-		dockerLoader.lastVersion++
 	}
 
 	return controlledServers, true
@@ -365,62 +362,83 @@ func (dockerLoader *DockerLoader) updateServer(wg *sync.WaitGroup, server string
 
 	// Flag and unflag updating
 	dockerLoader.serversUpdating.Set(server, true)
-	defer dockerLoader.serversUpdating.Delete(server)
+	configJSON, ok := dockerLoader.sendConfig(server)
+	dockerLoader.serversUpdating.Delete(server)
 
-	// Read the version and its config together, so a push never sends one
-	// version's config labelled as another. Only the local Caddy is tracked by
-	// version: it cannot restart without this process. Remote servers are asked
-	// below what they have.
+	// A newer config generated meanwhile was not sent, as the server was busy:
+	// update again rather than wait for the next poll. This is checked after
+	// unflagging, so that no update can be missed in between.
+	if ok && dockerLoader.configChanged(configJSON) {
+		dockerLoader.timer.Reset(dockerLoader.options.EventThrottleInterval)
+	}
+}
+
+// configChanged reports whether configJSON is no longer the latest config.
+func (dockerLoader *DockerLoader) configChanged(configJSON []byte) bool {
 	dockerLoader.updateMutex.Lock()
-	version := dockerLoader.lastVersion
-	upToDate := version == 0 || server == localServer && dockerLoader.serversVersions.Get(server) >= version
+	defer dockerLoader.updateMutex.Unlock()
+	return !bytes.Equal(dockerLoader.lastJSONConfig, configJSON)
+}
+
+// sendConfig makes sure server has the latest config. It returns that config,
+// and whether the server has it.
+func (dockerLoader *DockerLoader) sendConfig(server string) ([]byte, bool) {
+	// Read the config and what is prepared from it together.
+	dockerLoader.updateMutex.Lock()
+	configJSON := dockerLoader.lastJSONConfig
 	var postBody []byte
 	var err error
-	if !upToDate {
+	if configJSON != nil {
 		postBody, err = dockerLoader.prepareServerConfig(server)
 	}
 	dockerLoader.updateMutex.Unlock()
 
-	// Nothing to send yet, or the local Caddy already has this version
-	if upToDate {
-		return
+	// Nothing to send until a Caddyfile has adapted
+	if configJSON == nil {
+		return nil, false
 	}
 
 	log := logger()
 
 	if err != nil {
 		log.Error("Failed to prepare configuration for", zap.String("server", server), zap.Error(err))
-		return
+		return nil, false
 	}
 
-	if server != localServer {
+	id := configID(postBody)
+	if server == localServer {
+		// The local Caddy cannot restart without this process, so what was
+		// loaded into it is remembered.
+		if dockerLoader.localConfigID.Load() == id {
+			return configJSON, true
+		}
+	} else {
 		// A server that restarted has lost its config and may keep its address,
 		// so ask it rather than remember what was sent.
-		id := configID(postBody)
 		loaded, err := hasRemoteConfig(server, id)
 		if err != nil {
 			log.Error("Failed to check configuration of", zap.String("server", server), zap.Error(err))
-			return
+			return nil, false
 		}
 		if loaded {
-			return
+			return configJSON, true
 		}
 		postBody = withConfigID(postBody, id)
 	}
 
 	log.Info("Sending configuration to", zap.String("server", server))
 
-	err = dockerLoader.push(server, postBody)
-	if err != nil {
+	if err := dockerLoader.push(server, postBody); err != nil {
 		log.Error("Failed to send configuration to", zap.String("server", server), zap.Error(err))
-		return
+		return nil, false
 	}
 
 	if server == localServer {
-		dockerLoader.serversVersions.Set(server, version)
+		dockerLoader.localConfigID.Store(id)
 	}
 
 	log.Info("Successfully configured", zap.String("server", server))
+	return configJSON, true
 }
 
 // push sends a prepared config to server. The local target loads in-process;

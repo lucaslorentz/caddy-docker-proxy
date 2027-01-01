@@ -52,9 +52,8 @@ func runLocalPush(t *testing.T, options *config.Options) int {
 
 	loader := &DockerLoader{
 		options:         options,
+		timer:           time.NewTimer(time.Hour),
 		lastJSONConfig:  configJSON,
-		lastVersion:     1,
-		serversVersions: utils.NewStringInt64CMap(),
 		serversUpdating: utils.NewStringBoolCMap(),
 	}
 
@@ -63,8 +62,8 @@ func runLocalPush(t *testing.T, options *config.Options) int {
 	loader.updateServer(&wg, localServer)
 	wg.Wait()
 
-	// The version is only recorded on a successful load.
-	require.Equal(t, int64(1), loader.serversVersions.Get("localhost"))
+	// The ID is only recorded on a successful load.
+	require.NotNil(t, loader.localConfigID.Load())
 
 	// Prove the config is live in-process by hitting the served port.
 	url := fmt.Sprintf("http://127.0.0.1:%d/", appPort)
