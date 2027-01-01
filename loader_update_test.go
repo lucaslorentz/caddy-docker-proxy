@@ -90,9 +90,7 @@ func TestUpdate_OverlappingUpdatesPushLatestState(t *testing.T) {
 		options:         options,
 		dockerClients:   []docker.Client{dockerClient},
 		generator:       generator.CreateGenerator([]docker.Client{dockerClient}, docker.CreateUtils(), options),
-		timer:           time.NewTimer(time.Hour),
 		skipEvents:      make([]atomic.Bool, 1),
-		serversVersions: utils.NewStringInt64CMap(),
 		serversUpdating: utils.NewStringBoolCMap(),
 		pushConfig: func(server string, postBody []byte) error {
 			pushMu.Lock()
@@ -101,6 +99,8 @@ func TestUpdate_OverlappingUpdatesPushLatestState(t *testing.T) {
 			return nil
 		},
 	}
+	// Like Start, so that an update the loader asks for runs.
+	loader.timer = time.AfterFunc(time.Hour, func() { loader.update() })
 	t.Cleanup(func() { loader.timer.Stop() })
 
 	firstDone := make(chan struct{})
@@ -127,11 +127,11 @@ func TestUpdate_OverlappingUpdatesPushLatestState(t *testing.T) {
 	<-firstDone
 	<-secondDone
 
-	pushMu.Lock()
-	defer pushMu.Unlock()
-	require.NotEmpty(t, pushes)
-	assert.True(t, strings.Contains(pushes[len(pushes)-1], "app.example.com"),
-		"last pushed config must include the running container's site; pushes: %d", len(pushes))
+	assert.Eventually(t, func() bool {
+		pushMu.Lock()
+		defer pushMu.Unlock()
+		return len(pushes) > 0 && strings.Contains(pushes[len(pushes)-1], "app.example.com")
+	}, 5*time.Second, time.Millisecond, "last pushed config must include the running container's site")
 }
 
 // A server that takes long to accept a config must not hold up later updates:
@@ -184,7 +184,6 @@ func TestUpdate_SlowPushDoesNotBlockLaterUpdates(t *testing.T) {
 		generator:       generator.CreateGenerator([]docker.Client{dockerClient}, docker.CreateUtils(), options),
 		timer:           time.NewTimer(time.Hour),
 		skipEvents:      make([]atomic.Bool, 1),
-		serversVersions: utils.NewStringInt64CMap(),
 		serversUpdating: utils.NewStringBoolCMap(),
 		pushConfig: func(server string, postBody []byte) error {
 			pushMu.Lock()
@@ -230,4 +229,33 @@ func TestUpdate_SlowPushDoesNotBlockLaterUpdates(t *testing.T) {
 	require.Len(t, pushes, 2)
 	assert.Contains(t, pushes[0], "one.example.com")
 	assert.Contains(t, pushes[1], "two.example.com")
+}
+
+// A config generated while a server is busy is not sent by that update, so the
+// loader asks for another one instead of waiting for the next poll.
+func TestUpdateServer_UpdatesAgainWhenConfigChangedWhileSending(t *testing.T) {
+	updated := make(chan struct{}, 1)
+	loader := &DockerLoader{
+		options:         &config.Options{},
+		lastJSONConfig:  []byte(`{}`),
+		serversUpdating: utils.NewStringBoolCMap(),
+		timer:           time.AfterFunc(time.Hour, func() { updated <- struct{}{} }),
+	}
+	t.Cleanup(func() { loader.timer.Stop() })
+	loader.pushConfig = func(string, []byte) error {
+		loader.updateMutex.Lock()
+		defer loader.updateMutex.Unlock()
+		loader.lastJSONConfig = []byte(`{"apps":{}}`)
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	loader.updateServer(&wg, localServer)
+
+	select {
+	case <-updated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no update was scheduled for the newer config")
+	}
 }
