@@ -83,6 +83,13 @@ func (l *lexer) next() bool {
 	for {
 		ch, _, err := l.reader.ReadRune()
 		if err != nil {
+			if escaped && !comment {
+				if len(val) == 0 {
+					l.token = Token{Line: l.line}
+				}
+				val = append(val, '\\')
+				escaped = false
+			}
 			if len(val) > 0 {
 				return makeToken()
 			}
@@ -92,7 +99,7 @@ func (l *lexer) next() bool {
 			panic(err)
 		}
 
-		if !escaped && !btQuoted && ch == '\\' {
+		if !comment && !escaped && !btQuoted && ch == '\\' {
 			escaped = true
 			continue
 		}
@@ -134,6 +141,12 @@ func (l *lexer) next() bool {
 					l.skippedLines = 0
 				}
 				comment = false
+			} else if escaped {
+				if len(val) == 0 {
+					l.token = Token{Line: l.line}
+				}
+				val = append(val, '\\')
+				escaped = false
 			}
 			if len(val) > 0 {
 				return makeToken()
