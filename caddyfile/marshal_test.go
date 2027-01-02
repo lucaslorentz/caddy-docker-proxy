@@ -75,11 +75,6 @@ func TestMarshal_SpecialSyntaxArgsRoundTripWithCaddy(t *testing.T) {
 			wantLines: [][]string{{"respond", "}", "200"}, {"header", "X-Ok", "1"}},
 		},
 		{
-			name:      "heredoc_prefix_at_end_of_line",
-			args:      []string{"<<EOF"},
-			wantLines: [][]string{{"respond", "<<EOF"}, {"header", "X-Ok", "1"}},
-		},
-		{
 			name:      "backtick_and_trailing_backslash_mid_line",
 			args:      []string{"a`b\\", "200"},
 			wantLines: [][]string{{"respond", "a`b\\", "200"}, {"header", "X-Ok", "1"}},
@@ -150,4 +145,28 @@ func TestMarshal_SpecialSyntaxArgsRoundTripWithCaddy(t *testing.T) {
 			assert.NoError(t, err, "caddyfile:\n%s", string(marshaled))
 		})
 	}
+}
+
+func TestUnmarshalMarshal_PreservesHeredoc(t *testing.T) {
+	input := "localhost {\n\trespond <<EOF\n\tx\n\tEOF\n}\n"
+
+	parsed, err := Unmarshal([]byte(input))
+	require.NoError(t, err)
+
+	marshaled := parsed.Marshal()
+	assert.Contains(t, string(marshaled), "respond <<EOF\n")
+	assert.NotContains(t, string(marshaled), "\"<<EOF\"")
+
+	tokens, err := officialcaddyfile.Tokenize(marshaled, "Caddyfile")
+	require.NoError(t, err, "caddyfile:\n%s", string(marshaled))
+	texts := make([]string, len(tokens))
+	for i, tok := range tokens {
+		texts[i] = tok.Text
+	}
+	assert.Equal(t, []string{"localhost", "{", "respond", "x", "}"}, texts, "caddyfile:\n%s", string(marshaled))
+
+	adapter := caddyconfig.GetAdapter("caddyfile")
+	require.NotNil(t, adapter)
+	_, _, err = adapter.Adapt(marshaled, nil)
+	assert.NoError(t, err, "caddyfile:\n%s", string(marshaled))
 }

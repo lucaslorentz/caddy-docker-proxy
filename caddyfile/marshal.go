@@ -54,9 +54,9 @@ func (block *Block) write(buffer *bytes.Buffer, level int) {
 			buffer.WriteString("`")
 			buffer.WriteString(key)
 			buffer.WriteString("`")
-		} else if key == "" || key == "{" || key == "}" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") || strings.HasPrefix(key, "<<") || (needsWhitespace && strings.HasPrefix(key, "#")) {
+		} else if key == "" || key == "{" || key == "}" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") || (needsWhitespace && strings.HasPrefix(key, "#")) {
 			// If token has whitespace, or could be parsed as Caddyfile syntax (braces,
-			// heredoc marker, backtick quote, or comment argument), we use double quotes.
+			// backtick quote, or comment argument), we use double quotes.
 			// A directive name starting with "#" stays bare: a label such as
 			// "caddy.#respond" is a comment, not a block for Caddy to reject.
 			buffer.WriteString("\"")
