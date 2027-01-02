@@ -35,6 +35,9 @@ type Options struct {
 	// so they survive reloads. Empty values keep Caddy's defaults.
 	LogLevel  string
 	LogFormat string
+
+	// PIDFile is the path to write the process ID to. Empty writes none.
+	PIDFile string
 }
 
 // Mode represents how this instance should run

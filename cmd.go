@@ -81,6 +81,9 @@ func init() {
 			fs.String("log-format", "",
 				"Log format: console | json. Applies in all modes. Empty keeps Caddy's default")
 
+			fs.String("pidfile", "",
+				"Path to write the process ID to")
+
 			return fs
 		}(),
 	})
@@ -90,6 +93,8 @@ func cmdFunc(flags caddycmd.Flags) (int, error) {
 	caddy.TrapSignals()
 
 	options := createOptions(flags)
+
+	writePIDFile(options.PIDFile)
 
 	if err := caddy.Run(buildCaddyRunConfig(options)); err != nil {
 		return 1, err
@@ -112,6 +117,18 @@ func cmdFunc(flags caddycmd.Flags) (int, error) {
 	}
 
 	select {}
+}
+
+// writePIDFile writes the process ID to path, like `caddy run --pidfile`.
+// Caddy removes the file on a clean exit. A failure is logged and startup
+// continues, as Caddy does.
+func writePIDFile(path string) {
+	if path == "" {
+		return
+	}
+	if err := caddy.PIDFile(path); err != nil {
+		logger().Error("Unable to write PID file", zap.String("pidfile", path), zap.Error(err))
+	}
 }
 
 // buildCaddyRunConfig builds the Caddy config to run: the admin config plus the
@@ -237,6 +254,7 @@ func createOptions(flags caddycmd.Flags) *config.Options {
 	ingressNetworksFlag := flags.String("ingress-networks")
 	logLevelFlag := flags.String("log-level")
 	logFormatFlag := flags.String("log-format")
+	pidfileFlag := flags.String("pidfile")
 
 	options := &config.Options{}
 
@@ -378,6 +396,12 @@ func createOptions(flags caddycmd.Flags) *config.Options {
 		options.LogFormat = logFormatEnv
 	} else {
 		options.LogFormat = logFormatFlag
+	}
+
+	if pidfileEnv := os.Getenv("CADDY_DOCKER_PIDFILE"); pidfileEnv != "" {
+		options.PIDFile = pidfileEnv
+	} else {
+		options.PIDFile = pidfileFlag
 	}
 
 	// Ignore an unrecognized log level/format instead of failing Caddy startup

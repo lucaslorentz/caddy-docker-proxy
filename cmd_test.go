@@ -1,10 +1,14 @@
 package caddydockerproxy
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/lucaslorentz/caddy-docker-proxy/v2/config"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNormalizeAdminListen(t *testing.T) {
@@ -165,4 +169,23 @@ func TestBuildCaddyAdminConfig(t *testing.T) {
 	t.Run("CADDY_ADMIN=off disables admin", func(t *testing.T) {
 		assert.True(t, buildCaddyAdminConfig(&config.Options{Mode: config.Standalone, AdminDisabled: true}).Disabled)
 	})
+}
+
+func TestWritePIDFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "caddy.pid")
+
+	writePIDFile(path)
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(os.Getpid())+"\n", string(content))
+}
+
+func TestWritePIDFileBadPathIsIgnored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "caddy.pid")
+
+	writePIDFile(path)
+
+	_, err := os.Stat(path)
+	assert.True(t, os.IsNotExist(err))
 }
