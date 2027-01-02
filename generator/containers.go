@@ -39,13 +39,13 @@ func getContainerLowestExposedPort(container *container.Summary) (int, error) {
 	return lowest, nil
 }
 
-func (g *CaddyfileGenerator) getContainerIPAddresses(container *container.Summary, logger *zap.Logger, onlyIngressIps bool) ([]string, error) {
+func (g *CaddyfileGenerator) getContainerIPAddresses(containerInfo *container.Summary, logger *zap.Logger, onlyIngressIps bool) ([]string, error) {
 	ips := []string{}
 	inIngressNetwork := false
 
-	ingressNetworkFromLabel, overrideNetwork := container.Labels[IngressNetworkLabel]
+	ingressNetworkFromLabel, overrideNetwork := containerInfo.Labels[IngressNetworkLabel]
 
-	for networkName, network := range container.NetworkSettings.Networks {
+	for networkName, network := range containerInfo.NetworkSettings.Networks {
 		include := false
 
 		if !onlyIngressIps {
@@ -63,19 +63,23 @@ func (g *CaddyfileGenerator) getContainerIPAddresses(container *container.Summar
 			} else if network.GlobalIPv6Address.IsValid() {
 				// The container is in an IPv6-only network
 				ips = append(ips, network.GlobalIPv6Address.String())
+			} else if onlyIngressIps && networkName == "host" &&
+				(containerInfo.State == "" || containerInfo.State == container.StateRunning) {
+				// Host-network containers have no container IP; emit an empty host so upstreams use :port.
+				ips = append(ips, "")
 			}
 		}
 	}
 
 	// Warns when the container shares no ingress network with caddy.
 	if !inIngressNetwork {
-		networks := make([]string, 0, len(container.NetworkSettings.Networks))
-		for networkName := range container.NetworkSettings.Networks {
+		networks := make([]string, 0, len(containerInfo.NetworkSettings.Networks))
+		for networkName := range containerInfo.NetworkSettings.Networks {
 			networks = append(networks, networkName)
 		}
 		sort.Strings(networks)
 		logger.Warn("Container is not in same network as caddy",
-			zap.String("container", containerName(container)),
+			zap.String("container", containerName(containerInfo)),
 			zap.Strings("container networks", networks),
 			zap.Strings("ingress networks", g.options.IngressNetworks),
 		)
