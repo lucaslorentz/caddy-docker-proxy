@@ -7,6 +7,7 @@ import (
 	"github.com/lucaslorentz/caddy-docker-proxy/v2/config"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
+	"go.uber.org/zap"
 )
 
 func TestContainers_TemplateData(t *testing.T) {
@@ -215,6 +216,89 @@ func TestContainers_StoppedContainerMatchesIngressByName(t *testing.T) {
 	const expectedLogs = commonLogs
 
 	testGeneration(t, dockerClient, nil, expectedCaddyfile, expectedLogs)
+}
+
+func TestContainers_HostNetworkUpstreamUsesEmptyHost(t *testing.T) {
+	const hostNetworkID = "host-network-id"
+	dockerClient := createBasicDockerClientMock()
+	dockerClient.NetworkInspectData[hostNetworkID] = networkInspect(hostNetworkID, "host")
+	caddyInspect := dockerClient.ContainerInspectData[caddyContainerID]
+	caddyInspect.NetworkSettings.Networks["host"] = &network.EndpointSettings{
+		NetworkID: hostNetworkID,
+	}
+
+	dockerClient.ContainersData = []container.Summary{
+		{
+			ID:    "CONTAINER-ID",
+			Names: []string{"/host-container"},
+			State: container.StateRunning,
+			NetworkSettings: &container.NetworkSettingsSummary{
+				Networks: map[string]*network.EndpointSettings{
+					"host": {
+						NetworkID: hostNetworkID,
+					},
+				},
+			},
+			Labels: map[string]string{
+				fmtLabel("%s"):               "service.testdomain.com",
+				fmtLabel("%s.reverse_proxy"): "{{upstreams 21114}}",
+			},
+		},
+	}
+
+	const expectedCaddyfile = "service.testdomain.com {\n" +
+		"	reverse_proxy :21114\n" +
+		"}\n"
+
+	testGeneration(t, dockerClient, nil, expectedCaddyfile, commonLogs)
+}
+
+func TestContainers_HostNetworkControlledServerSkipsEmptyHost(t *testing.T) {
+	generator := &CaddyfileGenerator{}
+	hostContainer := &container.Summary{
+		ID:    "CONTAINER-ID",
+		State: container.StateRunning,
+		NetworkSettings: &container.NetworkSettingsSummary{
+			Networks: map[string]*network.EndpointSettings{
+				"host": {},
+			},
+		},
+	}
+
+	ips, err := generator.getContainerIPAddresses(hostContainer, zap.NewNop(), false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ips) != 0 {
+		t.Fatalf("expected no IPs for host-network controlled server, got %q", ips)
+	}
+}
+
+func TestContainers_StoppedHostNetworkDoesNotAppendEmptyHost(t *testing.T) {
+	for _, state := range []container.ContainerState{container.StateExited, container.StateDead} {
+		t.Run(string(state), func(t *testing.T) {
+			generator := &CaddyfileGenerator{
+				ingressNetworks: map[string]bool{"host": true},
+			}
+			hostContainer := &container.Summary{
+				ID:    "CONTAINER-ID",
+				State: state,
+				NetworkSettings: &container.NetworkSettingsSummary{
+					Networks: map[string]*network.EndpointSettings{
+						"host": {},
+					},
+				},
+			}
+
+			ips, err := generator.getContainerIPAddresses(hostContainer, zap.NewNop(), true)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(ips) != 0 {
+				t.Fatalf("expected no IPs for %s host-network container, got %q", state, ips)
+			}
+		})
+	}
 }
 
 func TestContainers_ManualIngressNetworks(t *testing.T) {
