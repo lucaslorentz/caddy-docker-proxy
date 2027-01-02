@@ -41,16 +41,23 @@ func (block *Block) write(buffer *bytes.Buffer, level int) {
 			buffer.WriteString(" ")
 		}
 
-		if (strings.ContainsAny(key, "\n\"") || strings.HasSuffix(key, "\\")) && !strings.Contains(key, "`") {
+		if strings.Contains(key, "`") && (strings.HasSuffix(key, "\\") || strings.Contains(key, "\\\"")) {
+			// Neither backticks (which cannot contain backticks) nor double quotes
+			// (where a trailing backslash escapes the closing quote and `\"` after
+			// a backslash closes the string early) can represent this token in Caddyfile
+			// syntax; emit a heredoc instead.
+			writeHeredoc(buffer, key)
+		} else if (strings.ContainsAny(key, "\n\"") || strings.HasSuffix(key, "\\")) && !strings.Contains(key, "`") {
 			// If token has line break or quote, we use backtick for readability. A backslash at
 			// the end needs it as well: it would escape the closing double quote, or the line
 			// break when the token has no quotes.
 			buffer.WriteString("`")
 			buffer.WriteString(key)
 			buffer.WriteString("`")
-		} else if key == "" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") || (needsWhitespace && strings.HasPrefix(key, "#")) {
-			// If token has whitespace, or is an argument that would start a comment, we use
-			// double quote. A directive name starting with "#" stays bare: a label such as
+		} else if key == "" || key == "{" || key == "}" || strings.ContainsAny(key, " \t\n\"") || strings.HasPrefix(key, "`") || (needsWhitespace && strings.HasPrefix(key, "#")) {
+			// If token has whitespace, or could be parsed as Caddyfile syntax (braces,
+			// backtick quote, or comment argument), we use double quotes.
+			// A directive name starting with "#" stays bare: a label such as
 			// "caddy.#respond" is a comment, not a block for Caddy to reject.
 			buffer.WriteString("\"")
 			buffer.WriteString(strings.ReplaceAll(key, "\"", "\\\""))
@@ -70,6 +77,19 @@ func (block *Block) write(buffer *bytes.Buffer, level int) {
 		buffer.WriteString(strings.Repeat("\t", level) + "}")
 	}
 	buffer.WriteString("\n")
+}
+
+func writeHeredoc(buffer *bytes.Buffer, value string) {
+	marker := "EOF"
+	for i := 1; strings.Contains(value, marker); i++ {
+		marker = fmt.Sprintf("EOF%d", i)
+	}
+	buffer.WriteString("<<")
+	buffer.WriteString(marker)
+	buffer.WriteString("\n")
+	buffer.WriteString(value)
+	buffer.WriteString("\n")
+	buffer.WriteString(marker)
 }
 
 func (container *Container) sort() {
